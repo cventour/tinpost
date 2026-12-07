@@ -1,8 +1,10 @@
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import MailComposer from 'nodemailer/lib/mail-composer';
-import { parseMessage, threadKeyFor, htmlToText } from './parse.js';
-import { normaliseAddress, domainOf } from './db.js';
+import { parseMessage, threadKeyFor, htmlToText, checkRfc822, sanitiseUploadName } from './parse.js';
+import { normaliseAddress, domainOf, ADDR_RE } from './db.js';
+import { MaxSizeExceeded } from './blobstore.js';
+import { ScanRejected } from './scan.js';
 import {
   relayConfig,
   relayAddress,
@@ -111,6 +113,99 @@ export class Delivery extends EventEmitter {
       origin: 'webmail',
       sourceIp,
     });
+  }
+
+  /**
+   * Put a sample into one mailbox, byte for byte. Nothing is sent, relayed or looked
+   * up: this path never reaches planRoute or relayMessage, whatever the relay settings
+   * say, and the only network call it can make is ICAP, and only when `scan` is true.
+   *
+   * The exact input buffer is what is stored: no headers are added, no Received line,
+   * no rewriting. Only `mailbox` receives it; the header recipients are kept for
+   * display and are not delivered to. A file that is not RFC 822 throws ImportRejected
+   * before anything is written.
+   *
+   * With `scan`, the attachments go to ICAP and the verdict is recorded on the
+   * Timeline, but the sample is kept whatever the verdict (or a scanner that is down).
+   *
+   * @param {Buffer|string} raw
+   * @param {{ mailbox: string, keepDate?: boolean, scan?: boolean, unread?: boolean,
+   *           sourceName?: string|null, sourceIp?: string|null }} opts
+   * @returns {Promise<{ id: number, subject: string, icap: null|{ status: string, detail: string } }>}
+   */
+  async deliverImported(raw, { mailbox, keepDate = true, scan = false, unread = true, sourceName = null, sourceIp = null } = {}) {
+    const address = normaliseAddress(mailbox);
+    if (!ADDR_RE.test(address)) throw new ImportRejected('not a valid mailbox address');
+    const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+
+    const reason = checkRfc822(buf);
+    if (reason) throw new ImportRejected(reason);
+    if (buf.length > this.#maxSize) throw new ImportRejected(`larger than the size limit (${this.#maxSize} bytes)`);
+
+    const parsed = await parseMessage(buf);
+
+    let icap = null;
+    if (scan && this.#scanner) icap = await this.#icapVerdict(parsed, address);
+
+    let stored;
+    try {
+      stored = await this.#blobs.put(Readable.from([buf]), { maxSize: this.#maxSize });
+    } catch (err) {
+      if (err instanceof MaxSizeExceeded) throw new ImportRejected(`larger than the size limit (${this.#maxSize} bytes)`);
+      throw err;
+    }
+
+    // Header recipients stay for display, delivered to nobody; the chosen mailbox is
+    // added as bcc when the headers do not name it, and is the only one that can see it.
+    const recipients = mergeRecipients(parsed.recipients, [address]).map((r) => ({ ...r, delivered: r.address === address }));
+
+    const name = sanitiseUploadName(sourceName ?? 'message.eml').replace(/[\x00-\x1f\x7f]/g, '');
+    const response = [`Imported from ${name}`, icap ? `ICAP: ${icap.status}${icap.detail ? ` (${icap.detail})` : ''}` : null]
+      .filter(Boolean)
+      .join(' · ');
+
+    const result = await this.#store({
+      parsed,
+      rawHash: stored.hash,
+      size: stored.size,
+      recipients,
+      origin: 'import',
+      senderCopy: false,
+      dateUtc: keepDate ? null : new Date(),
+      markSeenFor: unread ? null : address,
+      event: { kind: 'imported', sourceIp, via: 'import', response },
+    });
+    return { ...result, icap };
+  }
+
+  /**
+   * What ICAP made of an imported sample. Never throws: a blocked sample, a scanner
+   * that is down and a scanner that is misconfigured are all verdicts to record, not
+   * reasons to refuse the sample.
+   */
+  async #icapVerdict(parsed, mailbox) {
+    const clean = (text) => String(text ?? '').replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 200);
+    try {
+      const out = await this.#scanner.check({
+        attachments: parsed.attachments,
+        from: parsed.fromAddr,
+        recipients: [mailbox],
+        origin: 'import',
+        subject: parsed.subject,
+      });
+      if (!out.scanned) return { status: 'not scanned', detail: clean(out.reason) };
+      if (out.results?.some((r) => r.deliveredUnscanned)) return { status: 'not scanned', detail: 'the scanner could not be reached' };
+      return { status: 'clean', detail: '' };
+    } catch (err) {
+      if (err instanceof ScanRejected) {
+        if (err.temporary) return { status: 'scanner unavailable', detail: clean(err.detail || err.message) };
+        if (err.threat || /^Rejected by virus scanner/.test(err.message)) {
+          return { status: 'infected', detail: clean(err.threat ? `${err.threat} in "${err.filename}"` : `"${err.filename}" was not approved`) };
+        }
+        return { status: 'scanner misconfigured', detail: clean(err.detail || err.message) };
+      }
+      return { status: 'scanner unavailable', detail: clean(err?.message) };
+    }
   }
 
   async #persist({ raw, rawHash, size, envelopeRecipients, envelopeFrom = null, origin, fromGateway = false, sourceIp = null }) {
@@ -229,7 +324,7 @@ export class Delivery extends EventEmitter {
     });
   }
 
-  async #store({ parsed, rawHash, size, recipients, origin, senderCopy = true, relayStatus = null, relayDetail = null, event = {} }) {
+  async #store({ parsed, rawHash, size, recipients, origin, senderCopy = true, relayStatus = null, relayDetail = null, event = {}, dateUtc = null, markSeenFor = null }) {
     let htmlHash = null;
     if (parsed.html) {
       const r = await this.#blobs.put(Readable.from([Buffer.from(parsed.html, 'utf8')]));
@@ -256,7 +351,7 @@ export class Delivery extends EventEmitter {
         fromAddr: parsed.fromAddr || 'unknown@invalid',
         fromName: parsed.fromName,
         subject: parsed.subject,
-        dateUtc: (parsed.date ?? now).toISOString(),
+        dateUtc: (dateUtc ?? parsed.date ?? now).toISOString(),
         receivedAt: now.toISOString(),
         rawHash,
         // Fall back to a text rendering of the HTML so the plain-text view is never
@@ -276,6 +371,8 @@ export class Delivery extends EventEmitter {
       storedAttachments,
     );
 
+    if (markSeenFor) this.#db.markSeen(markSeenFor, id);
+
     // Only the mailboxes that can actually see this row: a recipient still waiting on
     // the gateway is not told about a copy they cannot open.
     const visible = recipients.filter((r) => r.delivered !== false).map((r) => r.address);
@@ -293,7 +390,7 @@ export class Delivery extends EventEmitter {
     // has it, or the sender while it is still with the gateway.
     const holder = recipients.find((r) => r.delivered !== false)?.address;
     this.#timeline?.record({
-      kind: { relayed: 'relayed', failed: 'failed', returned: 'returned' }[relayStatus] ?? 'delivered',
+      kind: event.kind ?? { relayed: 'relayed', failed: 'failed', returned: 'returned' }[relayStatus] ?? 'delivered',
       sourceIp: event.sourceIp,
       via: event.via,
       fromAddr: parsed.fromAddr || null,
@@ -309,6 +406,14 @@ export class Delivery extends EventEmitter {
     // looking at one of the affected mailboxes.
     this.emit('message', summary);
     return summary;
+  }
+}
+
+/** A file offered for import that cannot be stored as a message; `message` says why. */
+export class ImportRejected extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'ImportRejected';
   }
 }
 

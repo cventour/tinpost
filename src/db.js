@@ -69,10 +69,10 @@ CREATE TABLE IF NOT EXISTS domains (
 CREATE TABLE IF NOT EXISTS events (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   at         TEXT NOT NULL,
-  -- delivered, relayed, returned, failed, refused or connection
+  -- delivered, imported, relayed, returned, failed, refused or connection
   kind       TEXT NOT NULL,
   source_ip  TEXT,
-  -- smtp, webmail or gateway
+  -- smtp, webmail, gateway or import
   via        TEXT,
   from_addr  TEXT,
   to_addrs   TEXT,
@@ -558,12 +558,16 @@ export class Db {
 /** The timeline's categories, each with the event kinds it covers. They do not overlap. */
 export const EVENT_CATEGORIES = {
   delivered: ['delivered'],
+  imported: ['imported'],
   relayed: ['relayed'],
   returned: ['returned'],
   failed: ['failed'],
   refused: ['refused'],
   connection: ['connection'],
 };
+
+/** What counts as a mailbox address: the entry page, Compose and `tinpost import` all use it. */
+export const ADDR_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function normaliseAddress(address) {
   return String(address ?? '').trim().toLowerCase();

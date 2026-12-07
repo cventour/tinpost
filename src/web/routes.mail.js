@@ -2,14 +2,17 @@ import { Readable } from 'node:stream';
 import { createHash } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
-import { normaliseAddress, domainOf } from '../db.js';
-import { htmlToText } from '../parse.js';
+import { normaliseAddress, domainOf, ADDR_RE } from '../db.js';
+import { htmlToText, sanitiseUploadName } from '../parse.js';
 import { ScanRejected } from '../scan.js';
 import { relayConfig, isLocalSender } from '../relay.js';
 import { inspectMessage, iocsToText } from '../inspect.js';
+import { importBuffer, limitLabel } from '../import.js';
 
 export const ADDR_COOKIE = 'mb_addr';
-const ADDR_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const IMPORT_MAX_FILES = 20;
+// Checked by default on the page: keep the original Date, mark unread. Scanning is opt-in.
+const IMPORT_DEFAULTS = { keepDate: true, scan: false, unread: true };
 
 /** Select a mailbox for this browser. Identity, not authentication — by design. */
 export function setMailboxCookie(reply, addr) {
@@ -113,6 +116,8 @@ export async function registerMailRoutes(app) {
       messages: messages.map((m) => decorate(m, db)),
       unread: db.unreadCount(addr),
       maxId: messages.length ? Math.max(...messages.map((m) => m.id)) : 0,
+      maxSize: config.maxSize,
+      maxFiles: IMPORT_MAX_FILES,
     });
   });
 
@@ -414,6 +419,92 @@ export async function registerMailRoutes(app) {
     return reply.type('text/plain; charset=utf-8').send(await blobs.read(m.raw_hash));
   });
 
+  // ---------- import ----------
+
+  /**
+   * Import .eml files into the mailbox in the cookie, byte for byte. Nothing is sent,
+   * relayed or looked up, and the accept policy does not apply: this is not mail
+   * arriving, it is a sample being put on the shelf.
+   */
+  const importPage = (req, addr, { results = null, error = null, options = IMPORT_DEFAULTS } = {}) => ({
+    addr,
+    results,
+    error,
+    options,
+    maxSize: config.maxSize,
+    maxFiles: IMPORT_MAX_FILES,
+    inDialog: false,
+  });
+
+  app.get('/import', (req, reply) => {
+    const addr = requireAddr(req, reply);
+    if (!addr) return reply;
+    return reply.view('import', importPage(req, addr));
+  });
+
+  // Fastify refuses a body over its limit before the handler runs, and the server-wide
+  // limit is one file's size; a batch of up to 20 needs room for all of them.
+  app.post('/import', { bodyLimit: config.maxSize * IMPORT_MAX_FILES + 1024 * 1024 }, async (req, reply) => {
+    const addr = requireAddr(req, reply);
+    if (!addr) return reply;
+    const wantsJson = String(req.headers.accept ?? '').includes('application/json');
+
+    const respond = (code, ctx) => {
+      if (wantsJson) return reply.code(code).send({ mailbox: addr, error: ctx.error ?? null, results: ctx.results ?? [] });
+      return reply.code(code).view('import', importPage(req, addr, ctx));
+    };
+
+    if (!req.isMultipart()) return respond(400, { error: 'Choose at least one .eml file to import.' });
+
+    // Fields and files can arrive in any order, so each file is streamed into the blob
+    // store (never held whole while it uploads) and only imported once every option has
+    // been read.
+    const fields = {};
+    const files = [];
+    const results = [];
+    try {
+      // An oversize file is that file's problem (it is reported by name), not the batch's.
+      for await (const part of req.parts({ throwFileSizeLimit: false })) {
+        if (part.type !== 'file') {
+          fields[part.fieldname] = part.value;
+          continue;
+        }
+        if (!part.filename) {
+          await part.toBuffer().catch(() => {});
+          continue;
+        }
+        const name = sanitiseUploadName(part.filename);
+        const { hash } = await blobs.put(part.file, { maxSize: config.maxSize });
+        if (part.file.truncated) {
+          results.push({ filename: name, ok: false, subject: '', result: `larger than the ${limitLabel(config.maxSize)} limit`, id: null });
+        } else {
+          files.push({ name, hash });
+        }
+      }
+    } catch (err) {
+      // Past the file-count limit the parser stops; what came before is still imported.
+      if (err?.code !== 'FST_FILES_LIMIT') throw err;
+      results.push({ filename: '(further files)', ok: false, subject: '', result: `too many files, up to ${IMPORT_MAX_FILES} at a time`, id: null });
+    }
+
+    // Unchecked checkboxes are not sent at all, so a form that says it carries the
+    // options (the hidden marker) reads absent as off; a script posting only files gets
+    // the defaults.
+    const options = fields.options === '1'
+      ? { keepDate: fields.keepDate !== undefined, scan: fields.scan !== undefined, unread: fields.unread !== undefined }
+      : IMPORT_DEFAULTS;
+
+    const imported = [];
+    for (const f of files) {
+      imported.push(
+        await importBuffer(delivery, await blobs.read(f.hash), { name: f.name, mailbox: addr, maxSize: config.maxSize, ...options, sourceIp: req.ip }),
+      );
+    }
+    const all = [...imported, ...results];
+    if (!all.length) return respond(400, { error: 'Choose at least one .eml file to import.', options });
+    return respond(all.some((r) => r.ok) ? 200 : 422, { results: all, options });
+  });
+
   // ---------- compose ----------
 
   app.get('/compose', (req, reply) => {
@@ -577,6 +668,7 @@ function decorate(m, db) {
     ...m,
     snippet: (m.body_text ?? '').replace(/\s+/g, ' ').trim().slice(0, 140),
     hasHtml: !!m.html_hash,
+    imported: m.origin === 'import',
     seen: m.seen === undefined ? 1 : m.seen,
     toLine: db
       .getRecipients(m.id)
@@ -597,6 +689,8 @@ function summary(m) {
     seen: m.seen,
     hasAttachments: !!m.has_attachments,
     toLine: m.toLine,
+    origin: m.origin,
+    imported: m.imported,
   };
 }
 
@@ -620,15 +714,6 @@ function splitAddresses(value) {
     .split(/[,;]/)
     .map((s) => normaliseAddress(s.replace(/^.*<|>.*$/g, '')))
     .filter(Boolean);
-}
-
-function sanitiseUploadName(name) {
-  return String(name ?? 'attachment')
-    .replace(/[\r\n\t\0]/g, '')
-    .split(/[\\/]/)
-    .pop()
-    .replace(/^\.+/, '')
-    .slice(0, 200) || 'attachment';
 }
 
 /**

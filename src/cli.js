@@ -13,12 +13,11 @@ try {
   process.exit(1);
 }
 
-const { start } = await import('./index.js');
-
 const USAGE = `Tinpost — a self-contained lab mail server with webmail.
 
 Usage:
   tinpost serve [options]
+  tinpost import <mailbox> <file.eml...> [options]
 
 Options:
   --smtp-port <n>        SMTP listen port (default 2525; port 25 needs root on Unix)
@@ -29,6 +28,19 @@ Options:
   --max-size <bytes>     Largest accepted message (default 26214400, i.e. 25 MB)
   -h, --help             Show this help
   -v, --version          Show the version
+
+Import:
+  Puts .eml files into a mailbox byte for byte. Nothing is sent, relayed or looked
+  up, and no listener is started: it only opens the data directory (--data-dir).
+  Files that are not RFC 822 (an Outlook .msg, say) are refused with a reason and
+  the rest still import; the exit status is non-zero if any file was refused.
+  A running serve does not hear about it, so reload the inbox to see the messages.
+
+  --scan                 Also scan attachments with ICAP (the settings saved on the
+                         admin page). The verdict is recorded; the sample is kept
+                         whatever it says. Off by default.
+  --no-keep-date         Date the messages now instead of by their own Date header
+  --mark-read            Store the messages as already read (default: unread)
 
 Every domain is accepted by default; switch to an allowlist on the admin page.
 `;
@@ -41,6 +53,9 @@ const { values, positionals } = parseArgs({
     host: { type: 'string' },
     'data-dir': { type: 'string' },
     'max-size': { type: 'string' },
+    scan: { type: 'boolean' },
+    'no-keep-date': { type: 'boolean' },
+    'mark-read': { type: 'boolean' },
     help: { type: 'boolean', short: 'h' },
     version: { type: 'boolean', short: 'v' },
   },
@@ -60,6 +75,22 @@ if (values.version) {
 }
 
 const command = positionals[0] ?? 'serve';
+
+if (command === 'import') {
+  const { runImport } = await import('./import.js');
+  const [, mailbox, ...files] = positionals;
+  process.exit(
+    await runImport({
+      mailbox,
+      files,
+      dataDir: values['data-dir'],
+      scan: values.scan,
+      keepDate: !values['no-keep-date'],
+      unread: !values['mark-read'],
+    }),
+  );
+}
+
 if (command !== 'serve') {
   console.error(`Unknown command "${command}".\n\n${USAGE}`);
   process.exit(1);
@@ -86,6 +117,8 @@ function sizeFlag() {
   }
   return n;
 }
+
+const { start } = await import('./index.js');
 
 let instance;
 try {

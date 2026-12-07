@@ -1,0 +1,47 @@
+<%# The import form, shared by the Import page and the dialog over the inbox. It is a
+    plain multipart form that works with JavaScript off; app.js upgrades it to update
+    the results in place. The hidden "options" marker says this form carries the
+    checkboxes, so an unchecked one reads as off rather than as absent. %>
+<h1 id="import-title">Import messages into <span class="import-box"><%= addr %></span></h1>
+<p class="lede">Each file is stored exactly as given, byte for byte. Nothing is sent, relayed or looked up.</p>
+
+<% if (locals.error) { %><p class="error"><%= error %></p><% } %>
+
+<form method="post" action="/import" enctype="multipart/form-data" data-import-form>
+  <input type="hidden" name="options" value="1">
+
+  <label class="import-drop" data-import-drop>
+    <input type="file" name="files" multiple data-import-files>
+    <span class="import-drop-text">Drop .eml files here, or <u>choose files</u></span>
+    <span class="hint">up to <%= maxFiles %> at a time, <%= fmtBytes(maxSize) %> each</span>
+    <span class="import-chosen" data-import-chosen aria-live="polite"></span>
+  </label>
+
+  <div class="import-results" data-import-results <%= results && results.length ? '' : 'hidden' %>>
+    <table class="import-table">
+      <thead><tr><th scope="col">File</th><th scope="col">Subject</th><th scope="col">Result</th></tr></thead>
+      <tbody data-import-rows>
+        <% (results || []).forEach(function (r) { %>
+          <tr class="<%= r.ok ? 'ok' : 'bad' %>">
+            <td class="fname"><%= r.filename %></td>
+            <td class="subj"><% if (r.ok && r.id) { %><a href="/mail/<%= r.id %>"><%= r.subject || '(no subject)' %></a><% } else { %><%= r.subject %><% } %></td>
+            <td><span class="tag <%= r.ok ? 'ok' : 'bad' %>"><%= r.result %></span></td>
+          </tr>
+        <% }) %>
+      </tbody>
+    </table>
+  </div>
+
+  <fieldset class="import-opts">
+    <legend>Options</legend>
+    <label><input type="checkbox" name="keepDate" value="1" <%= options.keepDate ? 'checked' : '' %>> Keep the original Date <span class="hint inline">(otherwise the message is dated now)</span></label>
+    <label><input type="checkbox" name="scan" value="1" <%= options.scan ? 'checked' : '' %>> Also scan attachments with ICAP <span class="hint inline">(the verdict is recorded and the sample is kept either way)</span></label>
+    <label><input type="checkbox" name="unread" value="1" <%= options.unread ? 'checked' : '' %>> Mark as unread</label>
+  </fieldset>
+
+  <div class="actions import-actions">
+    <button type="submit" class="btn primary" data-import-submit>Import</button>
+    <a class="btn ghost" href="/mail" data-import-close>Close</a>
+    <span class="hint import-foot">Imports show in <a href="/timeline">Timeline</a> as imported. Open one and use the Inspect tab.</span>
+  </div>
+</form>

@@ -27,7 +27,7 @@
     <% const bccs = recipients.filter(function(r){return r.kind==='bcc'}) %>
     <% if (bccs.length) { %><dt>Bcc</dt><dd class="dim"><%= bccs.map(function(r){return r.address}).join(', ') %> <span class="tag">envelope only</span></dd><% } %>
     <dt>Date</dt><dd><%= new Date(m.date_utc).toLocaleString() %></dd>
-    <dt>Size</dt><dd><%= fmtBytes(m.size_bytes) %> <span class="tag"><%= m.origin === 'webmail' ? 'sent from webmail' : 'received over SMTP' %></span></dd>
+    <dt>Size</dt><dd><%= fmtBytes(m.size_bytes) %> <span class="tag"><%= m.origin === 'webmail' ? 'sent from webmail' : m.origin === 'import' ? 'imported .eml' : 'received over SMTP' %></span></dd>
     <% if (m.relay_status === 'relayed') { %>
       <dt>Relay</dt><dd><span class="tag">relayed, awaiting scan</span>
         <%= viaGateway.join(', ') %> will receive it once the upstream gateway has scanned it and sent it back.

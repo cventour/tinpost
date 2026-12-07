@@ -30,6 +30,7 @@
   /* Timeline series. Returned is the relay's colour, one step lighter: the same
      message coming back. */
   --k-delivered: #4d9f66;
+  --k-imported: #8a5cc9;
   --k-relayed: #2b5fd9;
   --k-returned: #8fa9ea;
   --k-failed: #d05050;
@@ -62,6 +63,7 @@
     --wire-out: #aab4c2;
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.3);
     --k-delivered: #4d9f66;
+    --k-imported: #a785dd;
     --k-relayed: #6c93f0;
     --k-returned: #3f5a9c;
     --k-failed: #c05a5a;
@@ -91,6 +93,7 @@
   --wire-out: #aab4c2;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.3);
   --k-delivered: #4d9f66;
+  --k-imported: #a785dd;
   --k-relayed: #6c93f0;
   --k-returned: #3f5a9c;
   --k-failed: #c05a5a;
@@ -812,6 +815,7 @@ main.full { max-width: 1480px; padding-left: 32px; padding-right: 32px; }
 .tl-legend i { width: 10px; height: 10px; border-radius: 2px; }
 .tl-legend b { color: var(--ink); font-weight: 600; }
 .tl-bar i.k-delivered, .tl-legend i.k-delivered { background: var(--k-delivered); }
+.tl-bar i.k-imported, .tl-legend i.k-imported { background: var(--k-imported); }
 .tl-bar i.k-relayed, .tl-legend i.k-relayed { background: var(--k-relayed); }
 .tl-bar i.k-returned, .tl-legend i.k-returned { background: var(--k-returned); }
 .tl-bar i.k-failed, .tl-legend i.k-failed { background: var(--k-failed); }
@@ -829,6 +833,7 @@ main.full { max-width: 1480px; padding-left: 32px; padding-right: 32px; }
 .tl-chips-sep { width: 1px; height: 20px; background: var(--line); margin: 0 4px; }
 .tl-chips a .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .tl-chips a .dot.k-delivered { background: var(--k-delivered); }
+.tl-chips a .dot.k-imported { background: var(--k-imported); }
 .tl-chips a .dot.k-relayed { background: var(--k-relayed); }
 .tl-chips a .dot.k-returned { background: var(--k-returned); }
 .tl-chips a .dot.k-failed { background: var(--k-failed); }
@@ -872,6 +877,7 @@ main.full { max-width: 1480px; padding-left: 32px; padding-right: 32px; }
 
 .tl-tag { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid var(--line); background: var(--sunk); color: var(--ink-dim); white-space: nowrap; }
 .tl-tag.k-delivered { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ink); }
+.tl-tag.k-imported { background: color-mix(in srgb, var(--k-imported) 14%, var(--panel)); border-color: color-mix(in srgb, var(--k-imported) 45%, var(--panel)); color: var(--ink); }
 .tl-tag.k-relayed { background: color-mix(in srgb, var(--k-relayed) 12%, var(--panel)); border-color: color-mix(in srgb, var(--k-relayed) 35%, var(--panel)); color: var(--ink); }
 .tl-tag.k-returned { background: color-mix(in srgb, var(--k-returned) 18%, var(--panel)); border-color: color-mix(in srgb, var(--k-returned) 45%, var(--panel)); color: var(--ink); }
 .tl-tag.k-failed { background: var(--err-bg); border-color: var(--err-line); color: var(--ink); }
@@ -900,3 +906,56 @@ main.full { max-width: 1480px; padding-left: 32px; padding-right: 32px; }
 @media (prefers-reduced-motion: reduce) {
   .tl-chart-toggle .ico { transition: none; }
 }
+
+/* ---------- import ---------- */
+
+/* The inbox badge: the same pill as .tag, in the Timeline's import colour, so it reads
+   as where the message came from and never as a delivery state. */
+.tag.imported {
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--k-imported) 55%, var(--panel));
+  background: color-mix(in srgb, var(--k-imported) 14%, var(--panel));
+  font-weight: 600;
+}
+
+.import-box { font-family: var(--mono); font-size: 0.8em; font-weight: 600; overflow-wrap: anywhere; }
+.import-page { max-width: 720px; margin: 0 auto; }
+
+.import-drop {
+  display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center;
+  position: relative; padding: 28px 16px; margin-bottom: 16px; cursor: pointer;
+  border: 2px dashed var(--line); border-radius: var(--radius); background: var(--sunk);
+}
+.import-drop:hover, .import-drop.over { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, var(--sunk)); }
+.import-drop:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* The real input stays in the page, for keyboards and screen readers; it is only the
+   browser's own button that is hidden behind the drop zone. */
+.import-drop input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+.import-drop-text u { color: var(--accent); }
+.import-chosen { font-size: 13px; color: var(--ink); }
+
+.import-results { margin-bottom: 16px; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.import-table { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: fixed; }
+.import-table th { text-align: left; padding: 8px 12px; background: var(--sunk); border-bottom: 1px solid var(--line); font-size: 12px; font-weight: 600; color: var(--ink-dim); text-transform: uppercase; letter-spacing: 0.04em; }
+.import-table td { padding: 8px 12px; border-bottom: 1px solid var(--line); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.import-table tr:last-child td { border-bottom: 0; }
+.import-table th:nth-child(1) { width: 34%; }
+.import-table th:nth-child(3) { width: 34%; }
+.import-table td:nth-child(3) { overflow: visible; white-space: normal; }
+.import-table .fname { font-family: var(--mono); font-size: 12.5px; }
+.import-table .tag { text-transform: none; letter-spacing: 0; font-size: 12px; white-space: normal; }
+.import-table .tag.ok { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ink); }
+.import-table .tag.bad { background: var(--err-bg); border-color: var(--err-line); color: var(--ink); }
+
+.import-opts { border: 0; padding: 0; margin: 0 0 16px; }
+.import-opts legend { font-size: 13px; color: var(--ink-dim); padding: 0; margin-bottom: 6px; }
+.import-opts label { display: block; padding: 3px 0; }
+.import-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.import-foot { flex-basis: 100%; margin-top: 6px; }
+
+dialog.import-dialog {
+  width: min(680px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto;
+  padding: 24px; border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--panel); color: var(--ink); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+}
+dialog.import-dialog::backdrop { background: rgba(10, 12, 16, 0.55); }
