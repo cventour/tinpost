@@ -318,7 +318,7 @@ test('Export .json holds every finding and the IOC list', async (t) => {
   assert.equal(res.headers['content-disposition'], `attachment; filename="message-${m.id}-inspect.json"`);
   assert.equal(res.headers['x-content-type-options'], 'nosniff');
   const json = JSON.parse(res.body);
-  assert.deepEqual(Object.keys(json).sort(), ['attachments', 'iocs', 'iocsExcluded', 'links', 'notes', 'route', 'sender', 'summary']);
+  assert.deepEqual(Object.keys(json).sort(), ['attachments', 'iocs', 'iocsExcluded', 'links', 'notes', 'route', 'routeNote', 'sender', 'summary']);
   const all = [...json.sender, ...json.route, ...json.links, ...json.attachments].flatMap((r) => r.findings);
   assert.equal(json.summary.high, all.filter((f) => f.severity === 'high').length);
   assert.equal(json.summary.notice, all.filter((f) => f.severity === 'notice').length);
