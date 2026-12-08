@@ -43,6 +43,7 @@ Import:
                          verdict is recorded; the sample is kept whatever it
                          says. Off by default.
   --no-keep-date         Date the messages now instead of by their own Date header
+                         (the inbox keeps the order messages were added either way)
   --mark-read            Store the messages as already read (default: unread)
 
 Every domain is accepted by default; switch to an allowlist on the admin page.

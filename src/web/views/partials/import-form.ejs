@@ -34,7 +34,7 @@
 
   <fieldset class="import-opts">
     <legend>Options</legend>
-    <label><input type="checkbox" name="keepDate" value="1" <%= options.keepDate ? 'checked' : '' %>> Keep the original Date <span class="hint inline">(otherwise the message is dated now)</span></label>
+    <label><input type="checkbox" name="keepDate" value="1" <%= options.keepDate ? 'checked' : '' %>> Keep the original Date <span class="hint inline">(otherwise the message is dated now; only the displayed date is kept, the inbox stays in the order messages were added)</span></label>
     <label><input type="checkbox" name="scan" value="1" <%= options.scan ? 'checked' : '' %>> Also scan attachments with ICAP <span class="hint inline">(the verdict is recorded and the sample is kept either way)</span></label>
     <label><input type="checkbox" name="unread" value="1" <%= options.unread ? 'checked' : '' %>> Mark as unread</label>
   </fieldset>

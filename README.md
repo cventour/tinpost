@@ -426,8 +426,9 @@ tinpost import <mailbox> <file.eml...> [--data-dir <path>] [--scan] [--no-keep-d
   ICAP, and only when you ask for it.
 - **Only your mailbox gets it.** The other people on the To and Cc lines are shown
   but do not receive it, and it does not appear in anyone's Sent folder.
-- **Options.** *Keep the original Date* (on by default) dates the message by its own
-  Date header, otherwise it is dated now. *Also scan attachments with ICAP* (off by
+- **Options.** *Keep the original Date* (on by default) shows the message's own
+  Date header, otherwise it is dated now. Only the displayed date is kept: the inbox
+  stays in the order messages were added. *Also scan attachments with ICAP* (off by
   default, `--scan` on the command line) sends them to the scanner set up on the
   admin page, whatever the per-domain scanning settings say; only the global ICAP
   switch, or a message with no attachments, means no scan, and the results table
