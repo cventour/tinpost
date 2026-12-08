@@ -559,3 +559,53 @@ test('Copy IOCs leaves out the lab itself while the tables still show it', async
   assert.match(attr, /# URLs\nhttps:\/\/evil\.test\/b/);
   assert.doesNotMatch(attr, /lab\.local|myorg|127\.0\.0\.1/);
 });
+
+// ---------- the import note sits under the Route table ----------
+
+const IMPORT_NOTE = 'Imported from a file on';
+const TOP_NOTE = /<p class="hint">Route: the message has \d+ Received headers/;
+
+test('the import note renders under the Route table, not in the top notes, and is in the JSON', async (t) => {
+  const lab = await withWeb(t);
+  const m = await lab.delivery.deliverImported(eml([
+    'Received: from mx.corp.test by mailbox.corp.test; Mon, 12 Jan 2026 09:31:00 +0000',
+    'From: bob@corp.test', 'To: alice@lab.local', 'Subject: imported', '', 'hi', '',
+  ]), { mailbox: 'alice@lab.local' });
+  const body = (await inspectView(lab, m.id)).body;
+  const route = body.indexOf('<h2>Route</h2>');
+  const links = body.indexOf('<h2>Links</h2>');
+  const note = body.indexOf(IMPORT_NOTE);
+  assert.ok(route > 0 && note > route && note < links, 'the note is inside the Route section');
+  assert.ok(note > body.indexOf('</table>', route), 'the note comes after the Route table');
+  assert.equal(body.split(IMPORT_NOTE).length, 2, 'the note appears once');
+  assert.ok(note > body.indexOf('<h2>Sender</h2>'), 'not above Sender');
+  assert.match(body, /UTC; the route above is what the headers claim\.<\/p>/);
+  const json = await jsonOf(lab, m.id);
+  assert.match(json.routeNote, /^Imported from a file on \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC; the route above is what the headers claim\.$/);
+  assert.ok(!json.notes.some((n) => n.startsWith('Imported')));
+});
+
+test('an imported message with no Received headers puts the note under the empty-route text', async (t) => {
+  const lab = await withWeb(t);
+  const m = await lab.delivery.deliverImported(eml(['From: bob@corp.test', 'To: alice@lab.local', 'Subject: bare import', '', 'hi', '']), { mailbox: 'alice@lab.local' });
+  const body = (await inspectView(lab, m.id)).body;
+  const empty = body.indexOf('Nothing to show here: the message has no Received headers.');
+  const note = body.indexOf(IMPORT_NOTE);
+  assert.ok(empty > 0 && note > empty, 'after the empty-route text');
+  assert.ok(note < body.indexOf('<h2>Links</h2>'), 'still inside the Route section');
+  assert.equal(body.split(IMPORT_NOTE).length, 2);
+  assert.match((await jsonOf(lab, m.id)).routeNote, /^Imported from a file/);
+});
+
+test('a non-imported message has no import note, and other notes stay at the top', async (t) => {
+  const lab = await withWeb(t);
+  const hops = Array.from({ length: 205 }, (_, i) => `Received: from h${i}.corp.test by h${i + 1}.corp.test; Mon, 12 Jan 2026 09:00:00 +0000`);
+  const m = await lab.delivery.deliverRaw(eml([...hops, 'From: bob@corp.test', 'To: alice@lab.local', 'Subject: many hops', '', 'hi', '']), { envelopeRecipients: ['alice@lab.local'] });
+  const body = (await inspectView(lab, m.id)).body;
+  assert.ok(!body.includes(IMPORT_NOTE));
+  const top = body.search(TOP_NOTE);
+  assert.ok(top > 0 && top < body.indexOf('<h2>Sender</h2>'), 'the Route truncation note is above Sender');
+  const json = await jsonOf(lab, m.id);
+  assert.equal(json.routeNote, null);
+  assert.ok(json.notes.some((n) => /^Route: /.test(n)));
+});

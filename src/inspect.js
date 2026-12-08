@@ -323,6 +323,7 @@ export function parseReceived(value) {
 
 function buildRoute(headers, { message, events }) {
   const notes = [];
+  let routeNote = null;
   const received = headers.filter((h) => h.name === 'received');
   let list = received;
   if (received.length > MAX_HOPS) {
@@ -446,7 +447,7 @@ function buildRoute(headers, { message, events }) {
       const t = Date.parse(message.received_at);
       if (!Number.isNaN(t)) importedAt = t;
     }
-    notes.push(`Imported from a file${importedAt === null ? '' : ` on ${fmtTime(importedAt)} UTC`}; the route above is what the headers claim.`);
+    routeNote = `Imported from a file${importedAt === null ? '' : ` on ${fmtTime(importedAt)} UTC`}; the route above is what the headers claim.`;
   }
   if (message?.relay_status === 'failed') {
     record({
@@ -490,7 +491,7 @@ function buildRoute(headers, { message, events }) {
     if (h.time !== null) prev = h.time;
     return row;
   });
-  return { rows, notes, hops };
+  return { rows, notes, hops, routeNote };
 }
 
 // ----------------------------------------------------------------------- links
@@ -988,7 +989,7 @@ export function inspectMessage(input) {
 
   const headers = safe('Headers', () => parseHeaders(input.rawHead), []);
   const sender = safe('Sender', () => buildSender(headers, { fromAddr: input.from?.address ?? '', fromName: input.from?.name ?? '' }), []);
-  const routeBuilt = safe('Route', () => buildRoute(headers, { message: input.message, events: input.events }), { rows: [], notes: [], hops: [] });
+  const routeBuilt = safe('Route', () => buildRoute(headers, { message: input.message, events: input.events }), { rows: [], notes: [], hops: [], routeNote: null });
   const linksBuilt = safe('Links', () => buildLinks(input.html), { rows: [], notes: [], iocs: [] });
   let atts = input.attachments ?? [];
   const total = Math.max(input.attachmentsTotal ?? 0, atts.length);
@@ -1043,6 +1044,7 @@ export function inspectMessage(input) {
     notes,
     sender,
     route: routeBuilt.rows,
+    routeNote: routeBuilt.routeNote ?? null,
     links: linksBuilt.rows,
     attachments,
     iocs: { domains: domainsKept, urls: urlsKept, ips: ipsKept, hashes },

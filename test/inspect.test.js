@@ -194,15 +194,16 @@ test('an imported message shows only its header hops, with an import note and no
   assert.ok(r.route.every((x) => x.with !== 'SMTP' && !/127\.0\.0\.1|Tinpost/.test(x.from + x.by)));
   assert.equal(r.route[0].delaySeconds, null, 'no delay on the first hop');
   assert.equal(r.route[1].delaySeconds, 60, 'the only delay is between the two header hops');
-  assert.ok(r.notes.includes('Imported from a file on 2026-11-26 10:00:01 UTC; the route above is what the headers claim.'), r.notes.join('|'));
+  assert.equal(r.routeNote, 'Imported from a file on 2026-11-26 10:00:01 UTC; the route above is what the headers claim.');
+  assert.deepEqual(r.notes, [], 'the import note is not in the shared notes');
 });
 
 test('an imported message with no Received headers still gets the import note and an empty route', () => {
   for (const events of [[{ at: '2026-11-26T10:00:01.000Z', via: 'import' }], []]) {
     const r = run({ message: { origin: 'import', received_at: '2026-11-26T10:00:00Z' }, events });
     assert.equal(r.route.length, 0);
-    assert.equal(r.notes.length, 1);
-    assert.match(r.notes[0], /^Imported from a file on 2026-11-26 10:00:0[01] UTC; the route above is what the headers claim\.$/);
+    assert.equal(r.notes.length, 0);
+    assert.match(r.routeNote, /^Imported from a file on 2026-11-26 10:00:0[01] UTC; the route above is what the headers claim\.$/);
   }
 });
 
