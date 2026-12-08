@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, readdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -409,6 +409,7 @@ test('rejects: empty, .msg, non-message and oversize are refused one by one, wit
   assert.equal(results[4].subject, 'Your parcel is waiting');
   assert.equal(lab.db.listInbox('alice@lab.local').length, 1);
   assert.equal(lab.db.stats().messages, 1);
+  assert.equal((await lab.blobs.totalSize()).count, 1, 'only the accepted sample is in the blob store');
 
   await assert.rejects(lab.delivery.deliverImported(MSG_FILE, { mailbox: 'alice@lab.local' }), ImportRejected);
   await assert.rejects(lab.delivery.deliverImported(SAMPLE, { mailbox: 'not-an-address' }), ImportRejected);
@@ -547,6 +548,125 @@ test('web: a batch larger than one file limit is accepted (20 files, each within
   const res = await lab.app.inject({ method: 'POST', url: '/import', headers: { ...asAlice, ...form.headers, accept: 'application/json' }, payload: form.payload });
   assert.equal(res.statusCode, 200);
   assert.equal(lab.db.listInbox('alice@lab.local').length, 5);
+});
+
+const postImport = (lab, parts) => {
+  const form = multipartBody(parts);
+  return lab.app.inject({ method: 'POST', url: '/import', headers: { ...asAlice, ...form.headers, accept: 'application/json' }, payload: form.payload });
+};
+const tmpFiles = (lab) => readdir(lab.config.tmpDir);
+const sample = (i, size) => Buffer.from(`Subject: m${i}\n\n${'z'.repeat(size - 14)}`);
+
+test('web: a body that is not multipart gets the server-wide limit on /import, as on /compose', async (t) => {
+  const lab = await withWeb(t, { maxSize: 1024 * 1024 });
+  const body = 'a=' + 'x'.repeat(3 * 1024 * 1024); // over one file's limit, well under the old 20-file allowance
+  const headers = { ...asAlice, 'content-type': 'application/x-www-form-urlencoded' };
+  const imp = await lab.app.inject({ method: 'POST', url: '/import', headers, payload: body });
+  assert.equal(imp.statusCode, 413);
+  const compose = await lab.app.inject({ method: 'POST', url: '/compose', headers, payload: body });
+  assert.equal(compose.statusCode, 413);
+  const small = await lab.app.inject({ method: 'POST', url: '/import', headers, payload: 'a=b' });
+  assert.equal(small.statusCode, 400);
+});
+
+test('web: a batch over the aggregate cap imports the files before it and names the ones past it', async (t) => {
+  const lab = await withWeb(t, { maxSize: 4096 }); // cap: four files' worth, 16384 bytes
+  const parts = [0, 1, 2, 3, 4, 5].map((i) => ({ filename: `m${i}.eml`, content: sample(i, 4000) }));
+  const res = await postImport(lab, parts);
+  assert.equal(res.statusCode, 200);
+  const rows = res.json().results;
+  assert.deepEqual(rows.map((r) => [r.filename, r.ok]), [['m0.eml', true], ['m1.eml', true], ['m2.eml', true], ['m3.eml', true], ['m4.eml', false], ['m5.eml', false]]);
+  assert.equal(rows[4].result, 'request too large, up to 16384 bytes per import');
+  assert.equal(rows[5].result, rows[4].result);
+  assert.equal(lab.db.listInbox('alice@lab.local').length, 4);
+  assert.equal((await lab.blobs.totalSize()).count, 4, 'nothing stored for the files past the cap');
+  assert.deepEqual(await tmpFiles(lab), []);
+});
+
+test('web: rejected uploads leave no blob and no temp file', async (t) => {
+  const lab = await withWeb(t, { maxSize: 8 * 1024 });
+  const before = (await lab.blobs.totalSize()).count;
+  const res = await postImport(lab, [
+    { filename: 'empty.eml', content: Buffer.alloc(0) },
+    { filename: 'outlook.msg', content: MSG_FILE },
+    { filename: 'notes.txt', content: Buffer.from('plain text\n\nno headers') },
+    { filename: 'big.eml', content: Buffer.from(`Subject: big\n\n${'x'.repeat(20000)}`) }, // truncated at the limit
+  ]);
+  assert.equal(res.statusCode, 422);
+  assert.deepEqual(res.json().results.map((r) => r.ok), [false, false, false, false]);
+  assert.match(res.json().results[3].result, /larger than the 8192 bytes limit/);
+  assert.equal((await lab.blobs.totalSize()).count, before);
+  assert.deepEqual(await tmpFiles(lab), []);
+
+  // Mixed with a good one, only the good one is stored.
+  const mixed = await postImport(lab, [{ filename: 'big.eml', content: Buffer.from(`Subject: big\n\n${'x'.repeat(20000)}`) }, { filename: 'ok.eml', content: SAMPLE }]);
+  assert.equal(mixed.statusCode, 200);
+  assert.equal((await lab.blobs.totalSize()).count, before + 1);
+  assert.deepEqual(await tmpFiles(lab), []);
+});
+
+test('web: an upload abandoned half way leaves no temp file and no blob', async (t) => {
+  const lab = await withWeb(t, { maxSize: 64 * 1024 });
+  await lab.app.listen({ port: 0, host: '127.0.0.1' });
+  const { port } = lab.app.server.address();
+  const form = multipartBody([{ filename: 'a.eml', content: Buffer.concat([SAMPLE, Buffer.alloc(40000, 0x61)]) }]);
+  const sock = net.connect(port, '127.0.0.1');
+  await new Promise((resolve) => sock.once('connect', resolve));
+  sock.write(`POST /import HTTP/1.1\r\nHost: x\r\nCookie: mb_addr=alice@lab.local\r\nContent-Type: ${form.headers['content-type']}\r\nContent-Length: ${form.payload.length}\r\n\r\n`);
+  sock.write(form.payload.subarray(0, 20000));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal((await tmpFiles(lab)).length, 1, 'the upload is being spooled');
+  sock.destroy();
+  for (let i = 0; i < 50 && (await tmpFiles(lab)).length; i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(await tmpFiles(lab), []);
+  assert.equal((await lab.blobs.totalSize()).count, 0);
+  assert.equal(lab.db.stats().messages, 0);
+});
+
+test('an import with 8-bit bytes or bare LF line endings keeps its SHA-256 end to end', async (t) => {
+  const lab = await withWeb(t);
+  const samples = [
+    // Invalid UTF-8 in headers and body, CRLF.
+    Buffer.concat([Buffer.from('From: bob@corp.test\r\nTo: alice@lab.local\r\nSubject: caf'), Buffer.from([0xe9, 0xff, 0xfe]), Buffer.from('\r\n\r\nbody '), Buffer.from([0x80, 0x9f, 0xc3, 0x28, 0x00, 0xf0]), Buffer.from(' end\r\n')]),
+    // Bare LF throughout, no final newline.
+    Buffer.from('From: bob@corp.test\nTo: alice@lab.local\nSubject: lf only\n\nline one\nline two'),
+  ];
+  for (const raw of samples) {
+    const out = await lab.delivery.deliverImported(raw, { mailbox: 'alice@lab.local' });
+    const row = lab.db.getMessage(out.id);
+    assert.equal(row.raw_hash, sha256(raw));
+    assert.equal(sha256(await lab.blobs.read(row.raw_hash)), sha256(raw));
+    assert.equal(row.size_bytes, raw.length);
+    const dl = await lab.app.inject({ url: `/mail/${out.id}/raw?download=1`, headers: asAlice });
+    assert.equal(sha256(dl.rawPayload), sha256(raw));
+    assert.ok(dl.rawPayload.equals(raw));
+  }
+});
+
+test('web: a multipart upload round-trips: its SHA-256 is the stored hash and the download', async (t) => {
+  const lab = await withWeb(t);
+  const raw = Buffer.concat([SAMPLE, Buffer.from([0xe9, 0xff, 0x80, 0x0a])]);
+  const res = await postImport(lab, [{ filename: 'up.eml', content: raw }]);
+  assert.equal(res.statusCode, 200);
+  const id = res.json().results[0].id;
+  assert.equal(lab.db.getMessage(id).raw_hash, sha256(raw));
+  const dl = await lab.app.inject({ url: `/mail/${id}/raw?download=1`, headers: asAlice });
+  assert.equal(sha256(dl.rawPayload), sha256(raw));
+});
+
+test('web: with the relay on and addresses crossing the domain boundary, a web upload goes nowhere', async (t) => {
+  const lab = await withWeb(t);
+  const gateway = await startCountingGateway();
+  t.after(() => gateway.close());
+  useRelay(lab.db, gateway.port);
+  const res = await postImport(lab, [
+    { filename: 'in.eml', content: SAMPLE },
+    { filename: 'out.eml', content: eml(['From: alice@lab.local', 'To: zed@outside.test', 'Subject: out', '', 'x']) },
+  ]);
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.json().results.map((r) => r.ok), [true, true]);
+  for (const r of res.json().results) assert.equal(lab.db.getMessage(r.id).relay_status, null);
+  assert.deepEqual(gateway.seen, { connections: 0, messages: 0 });
 });
 
 test('web: the inbox row, the JSON feed and the Timeline all show an import as imported', async (t) => {
