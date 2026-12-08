@@ -1,5 +1,6 @@
+import { existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
-import { basename } from 'node:path';
+import { basename, resolve } from 'node:path';
 import { ImportRejected } from './delivery.js';
 import { sanitiseUploadName } from './parse.js';
 
@@ -7,6 +8,14 @@ import { sanitiseUploadName } from './parse.js';
 export function limitLabel(bytes) {
   const mb = bytes / (1024 * 1024);
   return mb >= 1 ? `${Number.isInteger(mb) ? mb : mb.toFixed(1)} MB` : `${bytes} bytes`;
+}
+
+/**
+ * Text safe to print on a terminal: C0 controls, DEL and C1 controls removed, so an
+ * encoded-word subject or a file name cannot carry an escape sequence to the screen.
+ */
+export function stripControls(text) {
+  return String(text ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '');
 }
 
 /**
@@ -66,10 +75,16 @@ export async function importPath(delivery, path, opts) {
  * no listener, no relay. Returns the process exit code (0 only when every file went in)
  * so a test can call it without spawning anything.
  *
- * @param {{ mailbox?: string, files?: string[], dataDir?: string, scan?: boolean, keepDate?: boolean, unread?: boolean }} args
+ * @param {{ mailbox?: string, files?: string[], dataDir?: string, maxSize?: number, scan?: boolean, keepDate?: boolean, unread?: boolean }} args
  * @param {{ out?: (line: string) => void, err?: (line: string) => void, logger?: object }} [io]
  */
-export async function runImport(args, { out = console.log, err = console.error, logger = { info() {}, error: (m) => console.error(m) } } = {}) {
+export async function runImport(args, { out: rawOut = console.log, err: rawErr = console.error, logger = { info() {}, error: (m) => console.error(m) } } = {}) {
+  // Everything printed passes through here: subjects, file names and result text come
+  // from files, and must not be able to drive the terminal.
+  const out = (line) => rawOut(stripControls(line));
+  const err = (line) => rawErr(stripControls(line));
+  const log = { ...logger, error: (m) => logger.error?.(stripControls(m)) };
+
   const [{ loadConfig }, { Db, normaliseAddress, ADDR_RE }, { BlobStore }, { Delivery }, { Scanner }, { Timeline }] = await Promise.all([
     import('./config.js'),
     import('./db.js'),
@@ -89,7 +104,18 @@ export async function runImport(args, { out = console.log, err = console.error, 
     return 2;
   }
 
-  const config = loadConfig({ dataDir: args.dataDir });
+  // loadConfig creates the data directory, so a mistyped --data-dir would quietly start
+  // a new empty lab. A directory named on the command line has to exist already; the
+  // default location is still created on first use.
+  if (args.dataDir !== undefined) {
+    const dir = resolve(args.dataDir);
+    if (!existsSync(dir)) {
+      err(`The data directory ${dir} does not exist. Check --data-dir; nothing was created.`);
+      return 2;
+    }
+  }
+
+  const config = loadConfig({ dataDir: args.dataDir, maxSize: args.maxSize });
   const db = new Db(config.dbPath);
   try {
     const delivery = new Delivery({
@@ -98,8 +124,8 @@ export async function runImport(args, { out = console.log, err = console.error, 
       maxSize: config.maxSize,
       // Built either way and used only when --scan asks; it reads the ICAP settings
       // saved on the admin page, and does nothing while scanning is switched off there.
-      scanner: new Scanner({ db, logger }),
-      logger,
+      scanner: new Scanner({ db, logger: log }),
+      logger: log,
       timeline: new Timeline(db),
     });
 

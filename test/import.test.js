@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import { createHash } from 'node:crypto';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SMTPServer } from 'smtp-server';
@@ -603,6 +604,8 @@ async function cliLab(t, files) {
     await writeFile(p, content);
     paths.push(p);
   }
+  // An explicit --data-dir has to exist already, as it does for an operator's lab.
+  await mkdir(join(dir, 'data'));
   return { dir, dataDir: join(dir, 'data'), paths };
 }
 
@@ -691,4 +694,51 @@ test('CLI: --scan sends attachments to ICAP and records the verdict; without it 
   assert.equal(await runImport({ mailbox: 'alice@lab.local', files: paths, dataDir, scan: true }, { out: (l) => out.push(l), err() {}, logger: quiet }), 0);
   assert.equal(stub.requests.length, 1);
   assert.match(out[0], /imported · ICAP: infected/);
+});
+
+test('CLI: control characters in a subject or file name never reach the output', async (t) => {
+  const hostile = eml(['From: bob@corp.test', 'To: alice@lab.local', `Subject: =?utf-8?B?${Buffer.from('Hi \x1b[31mred\x07 \u009b2J\x7f end').toString('base64')}?=`, '', 'x']);
+  const { dataDir, paths } = await cliLab(t, { 'bad\x1b[2Jname\x07.eml': hostile, 'not\x1b]0;title\x07.msg': MSG_FILE });
+  const io = capture();
+  assert.equal(await runImport({ mailbox: 'alice@lab.local', files: paths, dataDir }, { out: io.out_, err: io.err_, logger: quiet }), 1);
+  const all = [...io.out, ...io.err].join('\n');
+  assert.doesNotMatch(all, /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/);
+  assert.match(io.out[0], /Hi \[31mred 2J end/);
+  assert.match(io.err[0], /rejected, not RFC 822 \(Outlook \.msg\)/);
+});
+
+test('CLI: --max-size sets the limit import uses', async (t) => {
+  const { dataDir, paths } = await cliLab(t, { 'a.eml': SAMPLE });
+  const io = capture();
+  assert.equal(await runImport({ mailbox: 'alice@lab.local', files: paths, dataDir, maxSize: 100 }, { out: io.out_, err: io.err_, logger: quiet }), 1);
+  assert.match(io.err[0], /a\.eml: rejected, larger than the 100 bytes limit/);
+
+  assert.equal(await runImport({ mailbox: 'alice@lab.local', files: paths, dataDir, maxSize: 100000 }, { out() {}, err() {}, logger: quiet }), 0);
+
+  // And through the real command line.
+  const { spawnSync } = await import('node:child_process');
+  const cli = new URL('../src/cli.js', import.meta.url).pathname;
+  const run = spawnSync(process.execPath, [cli, 'import', 'alice@lab.local', paths[0], '--data-dir', dataDir, '--max-size', '100'], { encoding: 'utf8' });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /larger than the 100 bytes limit/);
+  const bad = spawnSync(process.execPath, [cli, 'import', 'alice@lab.local', paths[0], '--data-dir', dataDir, '--max-size', 'lots'], { encoding: 'utf8' });
+  assert.notEqual(bad.status, 0);
+  assert.match(bad.stderr, /--max-size must be a positive number/);
+});
+
+test('CLI: an explicit --data-dir that does not exist is refused and not created', async (t) => {
+  const { dir, paths } = await cliLab(t, { 'a.eml': SAMPLE });
+  const missing = join(dir, 'typo-lab');
+  const io = capture();
+  const code = await runImport({ mailbox: 'alice@lab.local', files: paths, dataDir: missing }, { out: io.out_, err: io.err_, logger: quiet });
+  assert.notEqual(code, 0);
+  assert.ok(io.err[0].includes(missing), io.err[0]);
+  assert.equal(existsSync(missing), false);
+
+  const { spawnSync } = await import('node:child_process');
+  const cli = new URL('../src/cli.js', import.meta.url).pathname;
+  const run = spawnSync(process.execPath, [cli, 'import', 'alice@lab.local', paths[0], '--data-dir', missing], { encoding: 'utf8' });
+  assert.notEqual(run.status, 0);
+  assert.ok(run.stderr.includes(missing));
+  assert.equal(existsSync(missing), false);
 });

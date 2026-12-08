@@ -31,7 +31,9 @@ Options:
 
 Import:
   Puts .eml files into a mailbox byte for byte. Nothing is sent, relayed or looked
-  up, and no listener is started: it only opens the data directory (--data-dir).
+  up, and no listener is started: it only opens the data directory (--data-dir,
+  which must already exist) and takes --max-size as serve does: files over the
+  limit are refused.
   Files that are not RFC 822 (an Outlook .msg, say) are refused with a reason and
   the rest still import; the exit status is non-zero if any file was refused.
   A running serve does not hear about it, so reload the inbox to see the messages.
@@ -85,6 +87,7 @@ if (command === 'import') {
       mailbox,
       files,
       dataDir: values['data-dir'],
+      maxSize: sizeFlag(),
       scan: values.scan,
       keepDate: !values['no-keep-date'],
       unread: !values['mark-read'],
