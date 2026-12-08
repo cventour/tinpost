@@ -29,7 +29,7 @@
 
   <section class="insp-sec">
     <h2>Route</h2>
-    <% if (!inspection.route.length) { %><p class="insp-empty">Nothing to inspect: the message has no Received headers and Tinpost holds no record of how it arrived.</p><% } else { %>
+    <% if (!inspection.route.length) { %><p class="insp-empty">Nothing to show here: the message has no Received headers.</p><% } else { %>
     <div class="insp-wrap"><table class="insp-table">
       <thead><tr><th>#</th><th>Received from &rarr; by</th><th>Time UTC</th><th>Delay</th><th>Finding</th></tr></thead>
       <tbody>

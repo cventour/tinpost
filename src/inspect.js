@@ -375,6 +375,7 @@ function buildRoute(headers, { message, events }) {
   }
 
   const record = (hop) => hops.push({ with: '', ips: [], hosts: [], findings: [], source: 'tinpost record', ...hop });
+  let importedAt = null;
   if (evs.length) {
     for (const e of evs) {
       const t = e.at ? Date.parse(e.at) : NaN;
@@ -386,6 +387,10 @@ function buildRoute(headers, { message, events }) {
           time,
           findings: [finding('info', 'webmail_origin', 'Sent from the webmail: there is no inbound SMTP hop for this message.')],
         });
+      } else if (e.via === 'import') {
+        // Put in from a file: Tinpost did not receive it, so there is no SMTP hop and no
+        // delay to measure from its own record. The note below says so.
+        importedAt ??= time;
       } else if (e.via === 'gateway') {
         record({
           from: `upstream gateway${e.source_ip ? ' ' + vis(e.source_ip, 80) : ''}`,
@@ -430,9 +435,18 @@ function buildRoute(headers, { message, events }) {
         time,
         findings: [finding('info', 'webmail_origin', 'Sent from the webmail: there is no inbound SMTP hop for this message.')],
       });
+    } else if (message.origin === 'import') {
+      importedAt ??= time;
     } else {
       record({ from: '(source address not recorded)', by: 'Tinpost', with: 'SMTP', time });
     }
+  }
+  if (evs.some((e) => e.via === 'import') || message?.origin === 'import') {
+    if (importedAt === null && message?.received_at) {
+      const t = Date.parse(message.received_at);
+      if (!Number.isNaN(t)) importedAt = t;
+    }
+    notes.push(`Imported from a file${importedAt === null ? '' : ` on ${fmtTime(importedAt)} UTC`}; the route above is what the headers claim.`);
   }
   if (message?.relay_status === 'failed') {
     record({
