@@ -37,8 +37,9 @@ Import:
   A running serve does not hear about it, so reload the inbox to see the messages.
 
   --scan                 Also scan attachments with ICAP (the settings saved on the
-                         admin page). The verdict is recorded; the sample is kept
-                         whatever it says. Off by default.
+                         admin page), whatever the per-domain settings say. The
+                         verdict is recorded; the sample is kept whatever it
+                         says. Off by default.
   --no-keep-date         Date the messages now instead of by their own Date header
   --mark-read            Store the messages as already read (default: unread)
 

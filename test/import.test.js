@@ -278,9 +278,46 @@ test('ICAP asked for, but no attachments or scanning switched off: nothing is se
   const plain = await lab.delivery.deliverImported(SAMPLE, { mailbox: 'alice@lab.local', scan: true });
   assert.equal(plain.icap.status, 'not scanned');
 
+  assert.equal(plain.icap.detail, 'ICAP scanning is off');
+
   const off = await lab.delivery.deliverImported(withAttachment(), { mailbox: 'alice@lab.local', scan: true });
   assert.equal(off.icap.status, 'not scanned');
+  assert.equal(off.icap.detail, 'ICAP scanning is off');
   assert.equal(stub.requests.length, 0);
+
+  // The reason reaches the results chip.
+  const chip = await importBuffer(lab.delivery, withAttachment(), { name: 'a.eml', mailbox: 'alice@lab.local', maxSize: lab.config.maxSize, scan: true });
+  assert.equal(chip.result, 'imported · ICAP: not scanned (ICAP scanning is off)');
+
+  // Switched on but nothing to scan: also says why.
+  useIcap(lab.db, { port: stub.port });
+  const none = await lab.delivery.deliverImported(SAMPLE, { mailbox: 'alice@lab.local', scan: true });
+  assert.deepEqual(none.icap, { status: 'not scanned', detail: 'no attachments' });
+  assert.equal(stub.requests.length, 0);
+});
+
+test('ICAP asked for: per-domain exemptions and the default do not switch the scan off', async (t) => {
+  const lab = await makeLab();
+  const stub = await startIcapStub({ verdict: 'infected', threat: 'EICAR-Test-File' });
+  t.after(async () => {
+    await stub.close();
+    await lab.cleanup();
+  });
+  useIcap(lab.db, { port: stub.port, icap_default: 0 });
+  lab.db.setDomainIcap('corp.test', false);
+  lab.db.setDomainIcap('lab.local', false);
+
+  const raw = withAttachment(); // from bob@corp.test into alice@lab.local: both domains exempt
+  const out = await lab.delivery.deliverImported(raw, { mailbox: 'alice@lab.local', scan: true });
+  assert.equal(out.icap.status, 'infected');
+  assert.equal(stub.requests.length, 1);
+
+  // The same sample arriving normally still respects the exemptions.
+  const before = stub.requests.length;
+  const smtp = await lab.scanner.check({ attachments: [{ filename: 'a.exe', contentType: 'application/octet-stream', content: Buffer.from('x') }], from: 'bob@corp.test', recipients: ['alice@lab.local'] });
+  assert.equal(smtp.scanned, false);
+  assert.match(smtp.reason, /no domain involved asks for scanning/);
+  assert.equal(stub.requests.length, before);
 });
 
 test('ICAP asked for: a clean verdict is recorded and the sample stored', async (t) => {

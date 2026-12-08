@@ -30,7 +30,7 @@ export async function importBuffer(delivery, buf, { name, mailbox, maxSize, keep
       filename,
       ok: true,
       subject: out.subject ?? '',
-      result: out.icap ? `imported · ICAP: ${out.icap.status}` : 'imported',
+      result: out.icap ? `imported · ICAP: ${out.icap.status}${out.icap.detail ? ` (${out.icap.detail})` : ''}` : 'imported',
       id: out.id,
     };
   } catch (err) {

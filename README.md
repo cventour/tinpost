@@ -429,9 +429,11 @@ tinpost import <mailbox> <file.eml...> [--data-dir <path>] [--scan] [--no-keep-d
 - **Options.** *Keep the original Date* (on by default) dates the message by its own
   Date header, otherwise it is dated now. *Also scan attachments with ICAP* (off by
   default, `--scan` on the command line) sends them to the scanner set up on the
-  admin page; the verdict is recorded on the Timeline and the sample is kept
-  whatever it says, even when the scanner is down. *Mark as unread* is on by default
-  (`--mark-read` stores them as read).
+  admin page, whatever the per-domain scanning settings say; only the global ICAP
+  switch, or a message with no attachments, means no scan, and the results table
+  then gives the reason. The verdict is recorded on the Timeline and the sample is
+  kept whatever it says, even when the scanner is down. *Mark as unread* is on by
+  default (`--mark-read` stores them as read).
 - **Not every file is a message.** A file must have message headers and a blank line
   before the body, whatever it is called. An Outlook `.msg` is refused as such (it is
   not converted), as are empty files and files over the size limit. A refused file

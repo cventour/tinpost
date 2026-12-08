@@ -192,6 +192,9 @@ export class Delivery extends EventEmitter {
         recipients: [mailbox],
         origin: 'import',
         subject: parsed.subject,
+        // The operator ticked the scan; the sample's own From domain must not be able to
+        // switch it off through a per-domain exemption.
+        ignoreDomainPolicy: true,
       });
       if (!out.scanned) return { status: 'not scanned', detail: clean(out.reason) };
       if (out.results?.some((r) => r.deliveredUnscanned)) return { status: 'not scanned', detail: 'the scanner could not be reached' };
