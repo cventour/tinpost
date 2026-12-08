@@ -216,7 +216,18 @@ test('the Timeline records an import as imported, via import, with the source na
   assert.equal(e.source_ip, '10.0.0.5');
   assert.equal(e.relay, null);
   assert.equal(e.response, 'Imported from case-0712-o365.eml');
-  assert.match(e.to_addrs, /alice@lab\.local/);
+  assert.equal(e.to_addrs, 'alice@lab.local');
+});
+
+test('the Timeline To column lists only the mailbox an import went into, and the message page keeps the header recipients', async (t) => {
+  const lab = await makeLab();
+  t.after(() => lab.cleanup());
+  // SAMPLE names carol@other.test, alice@lab.local and dave@lab.local in its headers.
+  const out = await lab.delivery.deliverImported(SAMPLE, { mailbox: 'dave@lab.local' });
+  const [e] = lab.db.getEventsForMessage(out.id);
+  assert.equal(e.to_addrs, 'dave@lab.local');
+  const shown = lab.db.getRecipients(out.id).map((r) => r.address).sort();
+  assert.deepEqual(shown, ['alice@lab.local', 'carol@other.test', 'dave@lab.local']);
 });
 
 test('a hostile source name is neutralised in the Timeline record', async (t) => {

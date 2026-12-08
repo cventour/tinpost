@@ -173,7 +173,7 @@ export class Delivery extends EventEmitter {
       senderCopy: false,
       dateUtc: keepDate ? null : new Date(),
       markSeenFor: unread ? null : address,
-      event: { kind: 'imported', sourceIp, via: 'import', response },
+      event: { kind: 'imported', sourceIp, via: 'import', response, toAddrs: address },
     });
     return { ...result, icap };
   }
@@ -397,7 +397,8 @@ export class Delivery extends EventEmitter {
       sourceIp: event.sourceIp,
       via: event.via,
       fromAddr: parsed.fromAddr || null,
-      toAddrs: recipients.map((r) => r.address).join(', '),
+      // An import lists only the mailbox it went into; the header recipients did not receive it.
+      toAddrs: event.toAddrs ?? recipients.map((r) => r.address).join(', '),
       subject: parsed.subject,
       messageId: id,
       openAs: relayStatus === 'relayed' || !holder ? parsed.fromAddr : holder,
