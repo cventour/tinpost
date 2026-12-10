@@ -5,12 +5,16 @@ import {
   RELAY_SETTINGS,
   SETTINGS,
   readAllDisplay,
+  readSetting,
+  validateSetting,
   saveSettings,
   pendingRestart,
   checkPortAvailable,
 } from '../settings.js';
 import { testConnection, icapConfig, icapAddress } from '../scan.js';
 import { relayConfig, relayAddress, testRelay } from '../relay.js';
+import { loadServerTls } from '../tlsinfo.js';
+import { describeProbe, probeLogLine } from './relay-probe.js';
 import { LOG_CHANNELS, LOG_LEVELS, formatLine } from '../logbuf.js';
 import { protocolLoggingOn } from '../smtp.js';
 import {
@@ -296,8 +300,18 @@ export async function registerAdminRoutes(app) {
       localDomains: config.localDomains,
       returnHosts: config.returnHosts,
       passwordSaved: !!config.pass,
+      authInClear: config.enabled && config.auth && config.tls === 'off',
+      serverTls: serverTlsFacts(),
+      probe: null,
       ...extra,
     });
+  }
+
+  /** Subject and expiry of the certificate offered to the gateway, when STARTTLS is accepted and it loads. */
+  function serverTlsFacts() {
+    if (!['1', 1, true].includes(readSetting(db, 'smtp_starttls'))) return null;
+    const loaded = loadServerTls(readSetting(db, 'smtp_tls_cert'), readSetting(db, 'smtp_tls_key'));
+    return loaded.ok ? { subject: loaded.subject, validTo: loaded.validTo } : { problem: loaded.reason };
   }
 
   /**
@@ -314,12 +328,35 @@ export async function registerAdminRoutes(app) {
     if (on('relay_enabled') && on('relay_auth') && !String(body.relay_user ?? '').trim()) {
       return 'Authentication is on, so a username is required.';
     }
+    const tlsError = checkServerTlsFiles(body);
+    if (tlsError) return tlsError;
+
     const result = saveSettings(db, body);
     if (!result.ok) return result.error;
 
     const config = relayConfig(db);
+    if (config.enabled && config.auth && config.tls === 'off') {
+      logger.info?.('relay: warning: login is on and STARTTLS is off; the gateway password crosses the network in the clear');
+    }
     logger.info?.(`admin: upstream relay settings updated (${config.enabled ? relayAddress(config) : 'off'})`);
     return null;
+  }
+
+  /**
+   * When the form turns on accepting STARTTLS, the certificate and key it names must
+   * load, or nothing is saved. Fields not in the form keep their saved values. A
+   * value that fails its own check is left for saveSettings to report.
+   */
+  function checkServerTlsFiles(body) {
+    const effective = (key) => {
+      if (!(key in body)) return readSetting(db, key);
+      const checked = validateSetting(key, body[key]);
+      return checked.ok ? checked.value : undefined;
+    };
+    const [enabled, cert, key] = ['smtp_starttls', 'smtp_tls_cert', 'smtp_tls_key'].map(effective);
+    if (!['1', 1, true].includes(enabled) || cert === undefined || key === undefined) return null;
+    const loaded = loadServerTls(cert, key);
+    return loaded.ok ? null : `The certificate and key could not be used: ${loaded.reason}.`;
   }
 
   async function rejectRelay(reply, body, error) {
@@ -355,10 +392,17 @@ export async function registerAdminRoutes(app) {
     }
 
     const result = await testRelay(db);
+    const probeLine = probeLogLine(result);
+    if (probeLine) logger.info?.(probeLine);
     logger.info?.(`admin: relay test ${result.ok ? 'succeeded' : 'failed'} for ${result.where}`);
+    const probe = describeProbe(result, relayConfig(db));
+    const noticeText = probe.headline ? `${probe.headline}. No mail was sent.` : result.detail;
     return reply.view(
       'admin/relay',
-      await relayModel(result.ok ? { notice: `Saved. ${result.detail}` } : { error: `Saved, but the test failed. ${result.error}` }),
+      await relayModel({
+        ...(result.ok ? { notice: `Saved. ${noticeText}` } : { error: `Saved, but the test failed. ${result.error}` }),
+        probe,
+      }),
     );
   });
 
