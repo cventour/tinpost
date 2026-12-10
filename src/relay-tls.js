@@ -168,9 +168,8 @@ async function openSession(config, { checkPin }) {
     if (config.tls === 'required') {
       return { tls: facts, failure: stop('The gateway did not offer STARTTLS and TLS is required, so nothing was sent.') };
     }
-    if (config.auth) {
-      return { tls: facts, failure: stop('Login is on and the gateway did not offer STARTTLS, so the password was not sent.') };
-    }
+    // If offered, gateway without STARTTLS: plain SMTP, login included. The operator
+    // chose that setting, and the page and the Relay log say so.
     return { connection, tls: facts };
   }
 

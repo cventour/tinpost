@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeLab } from './helpers.js';
 import { createWebServer } from '../src/web/server.js';
@@ -45,7 +46,7 @@ async function setup(t, { gateway = null } = {}) {
 
 const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/&mdash;/g, '—').replace(/&#34;/g, '"').replace(/\s+/g, ' ');
 const fp = async (pair) => describePeerCertificate(await peerCertificateOf(pair)).fingerprint;
-const WARNING = 'The gateway password crosses the network in the clear. Turn on STARTTLS above.';
+const WARNING = 'The gateway password crosses the network in the clear. Turn on STARTTLS to the gateway.';
 const LOGLINE = 'relay: warning: login is on and STARTTLS is off; the gateway password crosses the network in the clear';
 
 // ---------- the page ----------
@@ -62,7 +63,8 @@ test('GET shows the Encryption section between Upstream server and Authenticatio
   assert.match(body, /<select id="f-smtp_starttls" name="smtp_starttls">[\s\S]*?<option value="0" selected>Off/);
   assert.match(body, /name="smtp_tls_cert"/);
   assert.match(body, /name="smtp_tls_key"/);
-  assert.match(text(body), /Only used when STARTTLS is on\./);
+  assert.doesNotMatch(text(body), /Only used when STARTTLS is on\./);
+  assert.equal(text(body).match(/Only used when STARTTLS to the gateway is not Off/g).length, 1);
   assert.doesNotMatch(body, /class="warn"/);
   assert.doesNotMatch(body, /\bNEW\b/);
 });
@@ -185,6 +187,58 @@ test('no warning and no log when login is off, the relay is off, or STARTTLS is 
   assert.equal(lines.filter((l) => l.includes('crosses the network')).length, 0);
 });
 
+test('the Off warning sits below the STARTTLS setting it refers to', async (t) => {
+  const { post } = await setup(t);
+  const body = (await post('/admin/relay', { ...FORM, ...AUTH })).body;
+  assert.ok(body.indexOf('id="f-relay_tls"') < body.indexOf(WARNING.slice(0, 40)));
+});
+
+test('the Off warning also shows on the page that rejects a bad save', async (t) => {
+  const { post } = await setup(t);
+  const bad = await post('/admin/relay', { ...FORM, ...AUTH, relay_tls: 'off', relay_timeout: 'abc' });
+  assert.equal(bad.statusCode, 400);
+  assert.match(text(bad.body), new RegExp(WARNING.replace(/\./g, '\\.')));
+  const none = await post('/admin/relay', { ...FORM, relay_tls: 'off', relay_timeout: 'abc' });
+  assert.equal(none.statusCode, 400);
+  assert.doesNotMatch(none.body, /crosses the network/);
+});
+
+const IFOFFERED = 'With If offered and login on, the password is sent unencrypted when the gateway does not offer STARTTLS. Choose Required to never send in the clear.';
+
+test('If offered with login on warns that the password goes unencrypted when STARTTLS is not offered, and only then', async (t) => {
+  const { post, get } = await setup(t);
+  const saved = await post('/admin/relay', { ...FORM, ...AUTH, relay_tls: 'opportunistic' });
+  assert.match(saved.body, /class="warn"/);
+  assert.ok(text(saved.body).includes(IFOFFERED));
+  assert.ok(text((await get()).body).includes(IFOFFERED));
+  const bad = await post('/admin/relay', { ...FORM, ...AUTH, relay_tls: 'opportunistic', relay_timeout: 'abc' });
+  assert.equal(bad.statusCode, 400);
+  assert.ok(text(bad.body).includes(IFOFFERED));
+  for (const form of [
+    { ...FORM, relay_tls: 'opportunistic' },
+    { ...FORM, ...AUTH, relay_tls: 'opportunistic', relay_enabled: '0' },
+    { ...FORM, ...AUTH, relay_tls: 'required' },
+    { ...FORM, ...AUTH, relay_tls: 'off' },
+  ]) {
+    const res = await post('/admin/relay', form);
+    assert.ok(!text(res.body).includes(IFOFFERED), JSON.stringify(form));
+  }
+});
+
+test('certificate and key rows are muted while accepting STARTTLS is Off, and not when it is On', async (t) => {
+  const { get, post } = await setup(t);
+  const row = (body, key) => body.match(new RegExp(`<div class="setting wide( muted)?">\\s*<div>\\s*<label class="setting-label" for="f-${key}"`));
+  const off = (await get()).body;
+  assert.ok(row(off, 'smtp_tls_cert')[1] && row(off, 'smtp_tls_key')[1]);
+  const dir = mkdtempSync(join(tmpdir(), 'tinpost-web-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'c.pem'), certs.leaf.cert);
+  writeFileSync(join(dir, 'k.pem'), certs.leaf.key);
+  const on = await post('/admin/relay', { ...FORM, smtp_starttls: '1', smtp_tls_cert: join(dir, 'c.pem'), smtp_tls_key: join(dir, 'k.pem') });
+  assert.equal(on.statusCode, 200);
+  assert.ok(!row(on.body, 'smtp_tls_cert')[1] && !row(on.body, 'smtp_tls_key')[1]);
+});
+
 // ---------- Test connection ----------
 
 const testPage = async (ctx, form) => text((await ctx.post('/admin/relay/test', form)).body);
@@ -218,10 +272,17 @@ test('If offered: the card shows protocol, certificate, fingerprint and login in
 
 test('If offered against a plain gateway: not offered, nothing encrypted, login in the clear', async (t) => {
   const ctx = await setup(t, { gateway: { ...certs.selfSigned, starttls: false, auth: { user: 'u', pass: 'pw' } } });
-  // login with no STARTTLS is refused in TLS modes, so test without login
   const page = await testPage(ctx, { ...FORM, relay_port: String(ctx.gw.port), relay_tls: 'opportunistic' });
   assert.match(page, /Connected to 127\.0\.0\.1:\d+ — STARTTLS not offered/);
   assert.match(page, /Login not used/);
+});
+
+test('If offered against a plain gateway with login on: logs in over plain SMTP and the card says so', async (t) => {
+  const ctx = await setup(t, { gateway: { ...certs.selfSigned, starttls: false, auth: { user: 'u', pass: 'pw' } } });
+  const page = await testPage(ctx, { ...FORM, ...AUTH, relay_port: String(ctx.gw.port), relay_tls: 'opportunistic' });
+  assert.match(page, /Connected to 127\.0\.0\.1:\d+ — STARTTLS not offered/);
+  assert.match(page, /Login sent in the clear/);
+  assert.deepEqual(ctx.gw.passwords, ['pw']);
 });
 
 test('Required against a plain gateway fails with the error and no certificate rows', async (t) => {

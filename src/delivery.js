@@ -305,7 +305,7 @@ export class Delivery extends EventEmitter {
       if (result.tls?.offered === false) {
         this.#logger.info?.(`relay: gateway ${where} did not offer STARTTLS; sent in the clear`);
       }
-      this.#logger.info?.(`relay: sent a message from ${from} to ${where} for ${route.relay.join(', ')}${tlsPhrase(result.tls)} (${result.response})`);
+      this.#logger.info?.(`relay: sent a message from ${from} to ${where} for ${route.relay.join(', ')}${tlsPhrase(result.tls, relay.auth && relay.tls === 'opportunistic')} (${result.response})`);
       return this.#store({
         parsed,
         rawHash,
@@ -338,6 +338,8 @@ export class Delivery extends EventEmitter {
       origin,
       relayStatus: 'failed',
       relayDetail: `Could not relay to ${where} for ${failed.join(', ')}: ${result.error}`,
+      // Only when it went over TLS and the gateway then refused it.
+      relayTls: result.tls?.used === true ? tlsRecord(result.tls) : null,
       event: { sourceIp, via, relay: direction, response: result.error },
     });
   }
@@ -438,9 +440,13 @@ export class ImportRejected extends Error {
 }
 
 /** The log-line wording for how a connection travelled; nothing at all when it is not known. */
-function tlsPhrase(tls) {
+function tlsPhrase(tls, passwordSent = false) {
   if (!tls) return '';
-  if (!tls.used) return ' in the clear';
+  if (!tls.used) {
+    return passwordSent
+      ? ' in the clear (STARTTLS If offered; the gateway did not offer STARTTLS, so the password was sent unencrypted)'
+      : ' in the clear';
+  }
   return ` over ${cleanText(tls.protocol)} (${cleanText(tls.cipher)})`;
 }
 

@@ -289,6 +289,15 @@ export async function registerAdminRoutes(app) {
     return reply.view('admin/relay', await relayModel());
   });
 
+  /** Which login warnings apply: from the form as posted when re-showing it, else from what is saved. */
+  function warningFlags(posted) {
+    const config = relayConfig(db);
+    const enabled = posted ? posted.relay_enabled === '1' : config.enabled;
+    const auth = posted ? posted.relay_auth === '1' : config.auth;
+    const tlsMode = posted ? posted.relay_tls : config.tls;
+    return { authInClear: enabled && auth && tlsMode === 'off', authIfOffered: enabled && auth && tlsMode === 'opportunistic' };
+  }
+
   async function relayModel(extra = {}) {
     const config = relayConfig(db);
     return shell('relay', {
@@ -300,7 +309,7 @@ export async function registerAdminRoutes(app) {
       localDomains: config.localDomains,
       returnHosts: config.returnHosts,
       passwordSaved: !!config.pass,
-      authInClear: config.enabled && config.auth && config.tls === 'off',
+      ...warningFlags(extra.values),
       serverTls: serverTlsFacts(),
       probe: null,
       ...extra,

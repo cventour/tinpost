@@ -88,10 +88,6 @@
 
   <h2>Encryption</h2>
 
-  <% if (authInClear) { %>
-    <p class="warn">The gateway password crosses the network in the clear. Turn on STARTTLS above.</p>
-  <% } %>
-
   <div class="setting">
     <div>
       <label class="setting-label" for="f-relay_tls"><%= specs.relay_tls.label %></label>
@@ -106,11 +102,17 @@
     </div>
   </div>
 
+  <% if (authInClear) { %>
+    <p class="warn">The gateway password crosses the network in the clear. Turn on STARTTLS to the gateway.</p>
+  <% } %>
+  <% if (authIfOffered) { %>
+    <p class="warn">With If offered and login on, the password is sent unencrypted when the gateway does not offer STARTTLS. Choose Required to never send in the clear.</p>
+  <% } %>
+
   <div class="setting<%= values.relay_tls === 'off' ? ' muted' : '' %>">
     <div>
       <label class="setting-label" for="f-relay_tls_verify"><%= specs.relay_tls_verify.label %></label>
       <p class="setting-hint"><%= specs.relay_tls_verify.hint %></p>
-      <% if (values.relay_tls === 'off') { %><p class="setting-hint">Only used when STARTTLS is on.</p><% } %>
     </div>
     <div class="setting-control">
       <select id="f-relay_tls_verify" name="relay_tls_verify">
@@ -141,7 +143,7 @@
 
   <% ['smtp_tls_cert', 'smtp_tls_key'].forEach(function (key) {
        const spec = specs[key]; %>
-    <div class="setting wide">
+    <div class="setting wide<%= values.smtp_starttls === '1' ? '' : ' muted' %>">
       <div>
         <label class="setting-label" for="f-<%= key %>"><%= spec.label %></label>
         <p class="setting-hint"><%= spec.hint %></p>

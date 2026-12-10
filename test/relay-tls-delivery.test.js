@@ -103,6 +103,34 @@ test('If offered, plain gateway: recorded as no TLS, logged in the clear, plus t
   ]);
 });
 
+test('If offered with login on, plain gateway: sent, logged as unencrypted password, recorded as no TLS', async (t) => {
+  const { gw, lab, delivery, logs } = await setup(
+    t,
+    { starttls: false, auth: { user: 'u', pass: 'secret-pw' } },
+    { relay_tls: 'opportunistic', relay_auth: '1', relay_user: 'u', relay_pass: 'secret-pw' },
+  );
+  const r = await send(delivery);
+  const m = stored(lab, r.id);
+  assert.equal(m.relay_status, 'relayed');
+  assert.equal(m.relay_tls, '{"tls":false}');
+  assert.deepEqual(relayLines(logs), [
+    `relay: gateway 127.0.0.1:${gw.port} did not offer STARTTLS; sent in the clear`,
+    `relay: sent a message from a@lab.local to 127.0.0.1:${gw.port} for b@example.test in the clear (STARTTLS If offered; the gateway did not offer STARTTLS, so the password was sent unencrypted) (250 2.0.0 Queued)`,
+  ]);
+  assert.ok(!logs.join('\n').includes('secret-pw'));
+});
+
+test('failed after TLS: a gateway that refuses the recipients keeps the TLS record on the failed message', async (t) => {
+  const { gw, lab, delivery } = await setup(t, { reject: true }, { relay_tls: 'opportunistic' });
+  const r = await send(delivery);
+  const m = stored(lab, r.id);
+  assert.equal(m.relay_status, 'failed');
+  const rec = parseTlsRecord(m.relay_tls);
+  assert.equal(rec.tls, true);
+  assert.equal(rec.protocol, gw.protocol);
+  assert.equal(rec.cipher, gw.cipher);
+});
+
 test('Required, plain gateway: stored as failed with the exact error, nothing reached DATA', async (t) => {
   const { gw, lab, delivery, logs } = await setup(t, { starttls: false }, { relay_tls: 'required' });
   const r = await send(delivery);

@@ -129,16 +129,17 @@ test('If offered: a gateway without STARTTLS gets the message in the clear', asy
   assert.equal(gw.received[0].secure, false);
 });
 
-test('If offered with login on: a gateway without STARTTLS never sees the password', async (t) => {
+test('If offered with login on: a gateway without STARTTLS gets the login and the message in the clear', async (t) => {
   const { gw, config } = await setup(t, { starttls: false, auth: { user: 'u', pass: 'secret-pw' } }, { relay_tls: 'opportunistic', ...LOGIN });
   const result = await relayMessage(config(), message);
   await gw.idle();
-  assert.equal(result.ok, false);
-  assert.equal(result.error, 'Login is on and the gateway did not offer STARTTLS, so the password was not sent.');
-  assert.deepEqual(result.accepted, []);
-  assert.deepEqual(result.rejected, ['b@example.test']);
-  assert.deepEqual(noMailCommands(gw), []);
-  assert.deepEqual(gw.passwords, []);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.tls, { offered: false, used: false });
+  assert.deepEqual(gw.commands.slice(0, 3), ['EHLO tinpost.test', 'AUTH PLAIN', 'MAIL FROM:<a@lab.local>']);
+  assert.ok(!gw.commands.includes('STARTTLS'));
+  assert.deepEqual(gw.passwords, ['secret-pw']);
+  assert.equal(gw.received.length, 1);
+  assert.equal(gw.received[0].secure, false);
   assert.equal(JSON.stringify(result).includes('secret-pw'), false);
 });
 
@@ -363,6 +364,17 @@ test('Test connection: reports protocol, cipher, certificate and fingerprint, lo
   assert.doesNotMatch(probe.tls.cert.subject, /[\x00-\x1f]/);
   assert.equal(probe.pin, undefined);
   assert.deepEqual(gw.commands, [...HEAD, 'AUTH PLAIN', 'QUIT']);
+  assert.equal(JSON.stringify(probe).includes('secret-pw'), false);
+});
+
+test('Test connection: If offered with login on and no STARTTLS logs in over plain SMTP and says so', async (t) => {
+  const { gw, lab } = await setup(t, { starttls: false, auth: { user: 'u', pass: 'secret-pw' } }, { relay_tls: 'opportunistic', ...LOGIN });
+  const probe = await testRelay(lab.db);
+  await gw.idle();
+  assert.equal(probe.ok, true);
+  assert.equal(probe.login, 'clear');
+  assert.deepEqual(probe.tls, { offered: false, used: false });
+  assert.deepEqual(gw.commands, ['EHLO tinpost.test', 'AUTH PLAIN', 'QUIT']);
   assert.equal(JSON.stringify(probe).includes('secret-pw'), false);
 });
 
