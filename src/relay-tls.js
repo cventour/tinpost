@@ -1,0 +1,290 @@
+import tls from 'node:tls';
+import SMTPConnection from 'nodemailer/lib/smtp-connection';
+import { cleanText, describePeerCertificate, pinApplies, writePin } from './tlsinfo.js';
+
+/**
+ * The relay client when STARTTLS to the gateway is not Off.
+ *
+ * Off keeps nodemailer's ordinary transport (see relay.js). When TLS is in play the
+ * client has to look at the gateway's certificate after the upgrade and before it
+ * sends the password or a single MAIL FROM, which the transport has no hook for. So
+ * this drives nodemailer's own SMTPConnection one step at a time:
+ *
+ *   connect (EHLO, STARTTLS, upgrade, EHLO again) -> look at TLS -> check the
+ *   certificate -> log in -> send -> QUIT
+ *
+ * A failed check destroys the connection on the spot. Nothing after it runs.
+ */
+
+/**
+ * The one place the private `connection._socket` is read. It is the TLS socket only
+ * once the connection has been upgraded; anything else means nodemailer changed and
+ * this client must be looked at again, so say so loudly instead of guessing.
+ */
+export function tlsSocketOf(connection) {
+  const socket = connection._socket;
+  if (!(socket instanceof tls.TLSSocket)) {
+    throw new Error('nodemailer no longer exposes the upgraded TLS socket as connection._socket; the relay client needs updating');
+  }
+  return socket;
+}
+
+/** Everything the TLS socket can tell us once the upgrade is done. */
+function factsFromSocket(socket) {
+  const cert = socket.getPeerCertificate(true);
+  if (!cert || !cert.raw) throw new Error('the gateway did not present a certificate');
+  return {
+    offered: true,
+    used: true,
+    protocol: socket.getProtocol(),
+    cipher: socket.getCipher()?.standardName || socket.getCipher()?.name,
+    cert: describePeerCertificate(cert),
+  };
+}
+
+/** Run one callback-style connection step, failing on the connection's own errors too. */
+function step(connection, start) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      connection.removeListener('error', onError);
+      connection.removeListener('end', onEnd);
+      fn(value);
+    };
+    const onError = (err) => finish(reject, err);
+    const onEnd = () => finish(reject, new Error('Connection closed unexpectedly'));
+    connection.once('error', onError);
+    connection.once('end', onEnd);
+    start((err, value) => (err ? finish(reject, err) : finish(resolve, value)));
+  });
+}
+
+/** The connection never throws an uncaught 'error', whatever happens after a step. */
+function newConnection(config) {
+  const connection = new SMTPConnection({
+    host: config.host,
+    port: config.port,
+    secure: false,
+    name: config.name,
+    // STARTTLS is taken whenever the gateway offers it; whether it must be offered is
+    // decided here afterwards, so "not offered" can be told apart from "failed".
+    ignoreTLS: false,
+    requireTLS: false,
+    connectionTimeout: config.timeout,
+    greetingTimeout: config.timeout,
+    socketTimeout: config.timeout,
+    tls: {
+      minVersion: 'TLSv1.2',
+      // Full check is Node's own verification, during the handshake. Off and pin
+      // look at the certificate afterwards, so the handshake itself accepts it.
+      rejectUnauthorized: config.verify === 'full',
+      // Test-only: a CA the tests trust without touching the machine's trust store.
+      // relayConfig never sets this; nothing in the app does.
+      ...(config.ca ? { ca: config.ca } : {}),
+    },
+  });
+  connection.on('error', () => {});
+  return connection;
+}
+
+/** The last words of an OpenSSL error, in plain terms. */
+function plainReason(err) {
+  let text = cleanText(err?.message || String(err)).replace(/^Error initiating TLS - /, '');
+  if (/^error:[0-9A-F]+:/i.test(text)) text = text.split(':').pop();
+  if (/^timeout$/i.test(text)) return 'the gateway did not finish the handshake in time';
+  if (/closed unexpectedly/i.test(text)) return 'the gateway closed the connection';
+  return text.trim() || 'unknown error';
+}
+
+/** Certificate verification failures, as Node words them, in plain words. */
+function certificateProblem(err, host) {
+  const text = cleanText(err?.message || '');
+  if (/self[- ]signed/i.test(text)) return 'the certificate is self-signed';
+  if (/unable to verify the first certificate|unable to get (local )?issuer/i.test(text)) {
+    return 'the certificate is signed by a CA this machine does not trust';
+  }
+  if (/altnames|Hostname\/IP/i.test(text)) return `the certificate is not valid for ${cleanText(host)}`;
+  if (/expired/i.test(text)) return 'the certificate has expired';
+  if (/certificate|issuer/i.test(text)) return text.replace(/;.*$/, '');
+  return null;
+}
+
+function pinProblem(config, cert) {
+  if (!pinApplies(config.pin, config.host, config.port)) {
+    return 'Pin fingerprint is on but no certificate has been pinned. Press Test connection to pin the one the gateway presents.';
+  }
+  if (config.pin.fingerprint === cert.fingerprint) return null;
+  return `The gateway's certificate has changed. Pinned: ${config.pin.fingerprint} Presented: ${cert.fingerprint} Nothing was sent. If the change is expected, press Test connection to pin the new one.`;
+}
+
+/**
+ * Connect, upgrade if the gateway offers STARTTLS, and apply every rule that has to
+ * hold before a password or an envelope is sent.
+ *
+ * @returns {Promise<{ connection?: object, tls: object, failure?: string, plain?: boolean }>}
+ *   `failure` is a finished sentence for the operator; `plain` marks an error that
+ *   is not about TLS, so the caller words it the way it words any gateway error.
+ */
+async function openSession(config, { checkPin }) {
+  const where = `${config.host}:${config.port}`;
+  const connection = newConnection(config);
+  const stop = (extra) => {
+    connection.close();
+    return extra;
+  };
+
+  try {
+    await step(connection, (done) => connection.connect(() => done(null)));
+  } catch (err) {
+    connection.close();
+    const handshake = connection.upgrading || err.code === 'ETLS' || err.command === 'STARTTLS';
+    const facts = { offered: handshake, used: false };
+    if (!handshake) return { tls: facts, failure: err, plain: true };
+    const problem = config.verify === 'full' ? certificateProblem(err, config.host) : null;
+    if (problem) {
+      return { tls: facts, failure: `The gateway's certificate failed the full check: ${problem}. Nothing was sent.` };
+    }
+    return { tls: facts, failure: `TLS handshake with ${where} failed: ${plainReason(err)}.` };
+  }
+
+  if (!connection.secure) {
+    const facts = { offered: false, used: false };
+    if (config.tls === 'required') {
+      return { tls: facts, failure: stop('The gateway did not offer STARTTLS and TLS is required, so nothing was sent.') };
+    }
+    if (config.auth) {
+      return { tls: facts, failure: stop('Login is on and the gateway did not offer STARTTLS, so the password was not sent.') };
+    }
+    return { connection, tls: facts };
+  }
+
+  let facts;
+  try {
+    facts = factsFromSocket(tlsSocketOf(connection));
+  } catch (err) {
+    connection.close();
+    return { tls: { offered: true, used: false }, failure: `TLS handshake with ${where} failed: ${plainReason(err)}.` };
+  }
+
+  if (checkPin && config.verify === 'pin') {
+    const problem = pinProblem(config, facts.cert);
+    if (problem) {
+      // Before AUTH and before MAIL FROM: drop the socket, do not say goodbye.
+      tlsSocketOf(connection).destroy();
+      connection.close();
+      return { tls: facts, failure: problem };
+    }
+  }
+  return { connection, tls: facts };
+}
+
+/** QUIT politely, but never wait longer than the relay timeout allows. */
+async function finish(connection, timeout) {
+  await new Promise((resolve) => {
+    const timer = setTimeout(resolve, Math.min(timeout, 2000));
+    connection.once('end', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    try {
+      connection.quit();
+    } catch {
+      clearTimeout(timer);
+      resolve();
+    }
+  });
+  connection.close();
+}
+
+/**
+ * Hand a message to the gateway over STARTTLS. Same shape as the plain path's result,
+ * plus `tls`. Never throws.
+ */
+export async function relayMessageTls(config, { from, to, raw }, describeError) {
+  const failed = (error, tlsFacts) => ({ ok: false, accepted: [], rejected: [...to], error, tls: tlsFacts });
+
+  const session = await openSession(config, { checkPin: true });
+  if (session.failure) {
+    return failed(session.plain ? describeError(session.failure) : session.failure, session.tls);
+  }
+  const { connection, tls: facts } = session;
+
+  try {
+    if (config.auth) {
+      await step(connection, (done) => connection.login({ user: config.user, pass: config.pass }, done));
+    }
+    const info = await step(connection, (done) => connection.send({ from, to }, raw, done));
+    const accepted = (info.accepted ?? []).map(String);
+    const rejected = (info.rejected ?? []).map(String);
+    const rejectedDetail = (info.rejectedErrors ?? []).map(describeError).join('; ');
+    await finish(connection, config.timeout);
+    return {
+      ok: rejected.length === 0,
+      accepted,
+      rejected,
+      response: info.response,
+      error: rejected.length ? rejectedDetail || `The gateway refused ${rejected.join(', ')}` : undefined,
+      tls: facts,
+    };
+  } catch (err) {
+    connection.close();
+    return failed(describeError(err), facts);
+  }
+}
+
+/**
+ * Test connection over STARTTLS: connect, upgrade, check, log in, QUIT. Sends no mail.
+ * In pin mode this is the only thing that writes the pin.
+ */
+export async function testRelayTls(db, config, describeError) {
+  const where = `${config.host}:${config.port}`;
+  const session = await openSession(config, { checkPin: false });
+  if (session.failure) {
+    const error = session.plain ? `Could not use ${where}: ${describeError(session.failure)}` : session.failure;
+    return { ok: false, where, error, tls: session.tls, login: 'none' };
+  }
+  const { connection, tls: facts } = session;
+
+  let pin;
+  if (config.verify === 'pin' && facts.used) {
+    const previous = config.pin;
+    const same = previous && previous.fingerprint === facts.cert.fingerprint && pinApplies(previous, config.host, config.port);
+    pin = { status: same ? 'unchanged' : previous ? 'updated' : 'pinned' };
+    if (!same) {
+      if (previous) pin.previous = previous.fingerprint;
+      writePin(db, {
+        fingerprint: facts.cert.fingerprint,
+        host: config.host,
+        port: config.port,
+        subject: facts.cert.subject,
+        issuer: facts.cert.issuer,
+        validTo: facts.cert.validTo,
+        pinnedAt: new Date().toISOString(),
+      });
+    }
+  }
+
+  let login = 'none';
+  try {
+    if (config.auth) {
+      await step(connection, (done) => connection.login({ user: config.user, pass: config.pass }, done));
+      login = facts.used ? 'tls' : 'clear';
+    }
+    await finish(connection, config.timeout);
+  } catch (err) {
+    connection.close();
+    return { ok: false, where, error: `Could not use ${where}: ${describeError(err)}`, tls: facts, login: 'none', ...(pin ? { pin } : {}) };
+  }
+
+  const how = facts.used ? ` over ${facts.protocol} (${facts.cipher})` : ', but did not offer STARTTLS, so nothing was encrypted';
+  return {
+    ok: true,
+    where,
+    detail: `${where} answered${how}${config.auth ? ` and accepted the login for ${config.user}` : ''}. No mail was sent.`,
+    tls: facts,
+    login,
+    ...(pin ? { pin } : {}),
+  };
+}

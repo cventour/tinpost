@@ -91,13 +91,14 @@ export async function peerCertificateOf({ cert, key }) {
  *   auth              { user, pass }: advertise AUTH PLAIN and check it
  *   breakHandshake    answer 220 to STARTTLS, then send garbage and close
  *   stallHandshake    answer 220 to STARTTLS, then say nothing
- *   noTlsAdvert       accept STARTTLS but do not advertise it (for odd-gateway cases)
+ *   port              listen here instead of on a free port (to put another certificate at the same address)
+ *   reject            refuse every recipient with a 550
  *
  * `log` is every command line in order, `{ line, secure }`; AUTH lines are logged as
  * the verb and mechanism only. `commands` is the same as plain strings. `passwords`
  * holds every password that reached AUTH, decoded.
  */
-export async function startTlsGateway({ cert, key, starttls = false, auth = null, breakHandshake = false, stallHandshake = false } = {}) {
+export async function startTlsGateway({ cert, key, starttls = false, auth = null, breakHandshake = false, stallHandshake = false, port = 0, reject = false } = {}) {
   const log = [];
   const received = [];
   const passwords = [];
@@ -158,6 +159,7 @@ export async function startTlsGateway({ cert, key, starttls = false, auth = null
         msg = { from: (line.match(/<([^>]*)>/) ?? [])[1] ?? '', to: [] };
         reply('250 OK');
       } else if (verb === 'RCPT') {
+        if (reject) return reply('550 5.7.1 Relaying denied by policy');
         msg.to.push((line.match(/<([^>]*)>/) ?? [])[1] ?? '');
         reply('250 OK');
       } else if (verb === 'DATA') {
@@ -203,7 +205,7 @@ export async function startTlsGateway({ cert, key, starttls = false, auth = null
     raw.on('data', onData);
     reply('220 stub ESMTP');
   });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise((resolve) => server.listen(port, '127.0.0.1', resolve));
 
   return {
     port: server.address().port,
