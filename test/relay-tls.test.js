@@ -25,9 +25,6 @@ function useRelay(db, port, settings = {}) {
   for (const [key, value] of Object.entries(settings)) db.setSetting(key, String(value));
 }
 
-/** Let the gateway see the client's last command (QUIT is sent as the client closes). */
-const settle = () => new Promise((resolve) => setTimeout(resolve, 150));
-
 // ---------- the default is the v0.9.0 conversation, byte for byte ----------
 
 for (const withAuth of [false, true]) {
@@ -43,7 +40,7 @@ for (const withAuth of [false, true]) {
     useRelay(lab.db, gw.port, withAuth ? { relay_auth: '1', relay_user: 'u', relay_pass: 'p' } : {});
 
     const result = await relayMessage(relayConfig(lab.db), message);
-    await settle();
+    await gw.idle();
 
     assert.deepEqual(gw.commands, [
       'EHLO tinpost.test',
@@ -91,7 +88,7 @@ const noMailCommands = (gw) => gw.commands.filter((c) => /^(MAIL|RCPT|DATA|AUTH)
 test('If offered: a TLS gateway gets the message inside TLS, intact, with the facts reported', async (t) => {
   const { gw, config } = await setup(t, {}, { relay_tls: 'opportunistic' });
   const result = await relayMessage(config(), message);
-  await settle();
+  await gw.idle();
 
   assert.equal(result.ok, true);
   assert.deepEqual(result.accepted, ['b@example.test']);
@@ -125,7 +122,7 @@ test('If offered: a recipient the gateway refuses is reported the way the plain 
 test('If offered: a gateway without STARTTLS gets the message in the clear', async (t) => {
   const { gw, config } = await setup(t, { starttls: false }, { relay_tls: 'opportunistic' });
   const result = await relayMessage(config(), message);
-  await settle();
+  await gw.idle();
   assert.equal(result.ok, true);
   assert.deepEqual(result.tls, { offered: false, used: false });
   assert.ok(!gw.commands.includes('STARTTLS'));
@@ -135,7 +132,7 @@ test('If offered: a gateway without STARTTLS gets the message in the clear', asy
 test('If offered with login on: a gateway without STARTTLS never sees the password', async (t) => {
   const { gw, config } = await setup(t, { starttls: false, auth: { user: 'u', pass: 'secret-pw' } }, { relay_tls: 'opportunistic', ...LOGIN });
   const result = await relayMessage(config(), message);
-  await settle();
+  await gw.idle();
   assert.equal(result.ok, false);
   assert.equal(result.error, 'Login is on and the gateway did not offer STARTTLS, so the password was not sent.');
   assert.deepEqual(result.accepted, []);
@@ -148,7 +145,7 @@ test('If offered with login on: a gateway without STARTTLS never sees the passwo
 test('If offered: a handshake that breaks fails the message, sends nothing, and does not retry in the clear', async (t) => {
   const { gw, config } = await setup(t, { breakHandshake: true }, { relay_tls: 'opportunistic' });
   const result = await relayMessage(config(), message);
-  await settle();
+  await gw.idle();
   assert.equal(result.ok, false);
   assert.match(result.error, new RegExp(`^TLS handshake with 127\\.0\\.0\\.1:${gw.port} failed: .+\\.$`));
   assert.deepEqual(result.tls, { offered: true, used: false });
@@ -169,7 +166,7 @@ test('Required: a TLS gateway gets the message', async (t) => {
 test('Required: a gateway without STARTTLS gets nothing', async (t) => {
   const { gw, config } = await setup(t, { starttls: false }, { relay_tls: 'required' });
   const result = await relayMessage(config(), message);
-  await settle();
+  await gw.idle();
   assert.equal(result.ok, false);
   assert.equal(result.error, 'The gateway did not offer STARTTLS and TLS is required, so nothing was sent.');
   assert.deepEqual(result.tls, { offered: false, used: false });
@@ -180,7 +177,7 @@ test('Required: a gateway without STARTTLS gets nothing', async (t) => {
 test('Required: a handshake that breaks gets nothing', async (t) => {
   const { gw, config } = await setup(t, { breakHandshake: true }, { relay_tls: 'required' });
   const result = await relayMessage(config(), message);
-  await settle();
+  await gw.idle();
   assert.equal(result.ok, false);
   assert.match(result.error, /^TLS handshake with 127\.0\.0\.1:\d+ failed: /);
   assert.deepEqual(noMailCommands(gw), []);
@@ -201,7 +198,7 @@ test('a gateway that advertises STARTTLS and then stalls fails within the relay 
 test('login with TLS: STARTTLS comes before AUTH, and AUTH travels inside TLS', async (t) => {
   const { gw, config } = await setup(t, { auth: { user: 'u', pass: 'secret-pw' } }, { relay_tls: 'required', ...LOGIN });
   const result = await relayMessage(config(), message);
-  await settle();
+  await gw.idle();
   assert.equal(result.ok, true);
   assert.deepEqual(gw.commands, [...HEAD, 'AUTH PLAIN', 'MAIL FROM:<a@lab.local>', 'RCPT TO:<b@example.test>', 'DATA', 'QUIT']);
   assert.equal(gw.log.find((e) => e.line === 'STARTTLS').secure, false);
@@ -226,7 +223,7 @@ const PIN_MISSING = 'Pin fingerprint is on but no certificate has been pinned. P
 test('pin: with nothing pinned the message is refused before login and before MAIL FROM', async (t) => {
   const { gw, config } = await setup(t, { auth: { user: 'u', pass: 'secret-pw' } }, { relay_tls: 'required', relay_tls_verify: 'pin', ...LOGIN });
   const result = await relayMessage(config(), message);
-  await settle();
+  await gw.idle();
   assert.equal(result.ok, false);
   assert.equal(result.error, PIN_MISSING);
   assert.deepEqual(gw.commands, HEAD);
@@ -270,7 +267,7 @@ test('pin: a different certificate at the same address is refused before login a
 
   second = await startTlsGateway({ ...certs.selfSigned2, starttls: true, auth: { user: 'u', pass: 'secret-pw' }, port });
   const result = await relayMessage(relayConfig(lab.db), message);
-  await settle();
+  await second.idle();
   const pinned = await fingerprintOf(certs.selfSigned);
   const presented = await fingerprintOf(certs.selfSigned2);
   assert.equal(pinned.length, 95);
@@ -353,7 +350,7 @@ test('full: an expired certificate is refused', async (t) => {
 test('Test connection: reports protocol, cipher, certificate and fingerprint, logs in, and sends no mail', async (t) => {
   const { gw, lab } = await setup(t, { ...certs.hostile, auth: { user: 'u', pass: 'secret-pw' } }, { relay_tls: 'required', ...LOGIN });
   const probe = await testRelay(lab.db);
-  await settle();
+  await gw.idle();
   assert.equal(probe.ok, true);
   assert.equal(probe.login, 'tls');
   assert.equal(probe.where, `127.0.0.1:${gw.port}`);
@@ -377,7 +374,7 @@ test('Test connection: login none when login is off, and the plain gateway is re
 
   const { gw, lab } = await setup(t, { starttls: false }, { relay_tls: 'opportunistic' });
   const plain = await testRelay(lab.db);
-  await settle();
+  await gw.idle();
   assert.equal(plain.ok, true);
   assert.deepEqual(plain.tls, { offered: false, used: false });
   assert.deepEqual(gw.commands, ['EHLO tinpost.test', 'QUIT']);
@@ -428,4 +425,122 @@ test('guard: SMTPConnection keeps the upgraded TLS socket in _socket, and the re
   assert.equal(tlsSocketOf(connection), connection._socket);
   assert.throws(() => tlsSocketOf({ _socket: {} }), /no longer exposes the upgraded TLS socket/);
   assert.throws(() => tlsSocketOf({}), /no longer exposes the upgraded TLS socket/);
+});
+
+// ---------- fix round 1 ----------
+
+const neverSent = (gw) => gw.commands.filter((c) => /^(AUTH|MAIL|RCPT|DATA)/.test(c));
+
+test('Test connection, full check failure: the certificate is read by a check-only probe, no login or mail on either connection', async (t) => {
+  const { gw, lab } = await setup(t, { ...certs.selfSigned, auth: { user: 'u', pass: 'secret-pw' } }, { ...FULL, ...LOGIN });
+  const probe = await testRelay(lab.db);
+  await gw.idle();
+  assert.equal(probe.ok, false);
+  assert.equal(probe.error, failedFull('the certificate is self-signed'));
+  assert.equal(probe.tls.used, false);
+  assert.equal(probe.tls.cert.fingerprint, await fingerprintOf(certs.selfSigned));
+  assert.equal(probe.tls.cert.selfSigned, true);
+  assert.equal(probe.tls.cert.unverified, true); // read without verification: the page says so
+  assert.deepEqual(neverSent(gw), []);
+  assert.deepEqual(gw.passwords, []);
+  // Refused connection, then the probe: EHLO, STARTTLS each; the probe goes on to a second EHLO and QUIT.
+  assert.deepEqual(gw.commands, ['EHLO tinpost.test', 'STARTTLS', ...HEAD, 'QUIT']);
+  assert.equal(readPin(lab.db), null);
+});
+
+test('Test connection, full check on an expired certificate: the error names the expiry date', async (t) => {
+  const { lab } = await setup(t, certs.expired, FULL);
+  const probe = await testRelay(lab.db, { ca: certs.ca.cert }); // test-only: trust the test CA
+  assert.equal(probe.ok, false);
+  assert.equal(probe.tls.cert.validTo, '2020-01-02');
+  assert.equal(probe.error, failedFull('the certificate expired on 2020-01-02'));
+});
+
+test('a send that fails the full check never opens a probe connection', async (t) => {
+  const { gw, config } = await setup(t, certs.selfSigned, FULL);
+  const result = await relayMessage(config(), message);
+  await gw.idle();
+  assert.equal(result.error, failedFull('the certificate is self-signed'));
+  assert.equal(result.tls.cert, undefined);
+  assert.equal(gw.connections, 1);
+  assert.deepEqual(gw.commands, ['EHLO tinpost.test', 'STARTTLS']);
+  assert.deepEqual(neverSent(gw), []);
+});
+
+test('Test connection, pin mode: a changed certificate re-pins but does not log in on that run', async (t) => {
+  const first = await startTlsGateway({ ...certs.selfSigned, starttls: true, auth: { user: 'u', pass: 'secret-pw' } });
+  const lab = await makeLab();
+  const port = first.port;
+  let second;
+  t.after(async () => {
+    await first.close();
+    await second?.close();
+    await lab.cleanup();
+  });
+  useRelay(lab.db, port, { relay_tls: 'required', relay_tls_verify: 'pin', ...LOGIN });
+  // A first-ever pin logs in as before.
+  const initial = await testRelay(lab.db);
+  assert.equal(initial.pin.status, 'pinned');
+  assert.equal(initial.login, 'tls');
+  await first.close();
+
+  second = await startTlsGateway({ ...certs.selfSigned2, starttls: true, auth: { user: 'u', pass: 'secret-pw' }, port });
+  const changed = await testRelay(lab.db);
+  await second.idle();
+  assert.equal(changed.ok, true);
+  assert.equal(changed.pin.status, 'updated');
+  assert.equal(changed.login, 'skipped');
+  assert.ok(changed.detail.includes('The certificate changed, so the password was not sent. Press Test connection again to log in with the new pin.'));
+  assert.deepEqual(second.commands, [...HEAD, 'QUIT']);
+  assert.deepEqual(second.passwords, []);
+
+  const next = await testRelay(lab.db);
+  await second.idle();
+  assert.equal(next.pin.status, 'unchanged');
+  assert.equal(next.login, 'tls');
+  assert.deepEqual(second.passwords, ['secret-pw']);
+});
+
+test('a failure after a successful upgrade is not reported as "not offered"', async (t) => {
+  const { gw, config, lab } = await setup(t, { failSecondEhlo: true }, { relay_tls: 'required' });
+  const result = await relayMessage(config(), message);
+  await gw.idle();
+  assert.equal(result.ok, false);
+  assert.equal(result.tls.offered, true);
+  assert.equal(result.tls.used, true);
+  assert.doesNotMatch(result.error, /did not offer/);
+  assert.deepEqual(neverSent(gw), []);
+  const probe = await testRelay(lab.db);
+  assert.equal(probe.tls.offered, true);
+  assert.equal(probe.tls.used, true);
+});
+
+test('only certificate verification failures are called a failed full check', async (t) => {
+  const { gw, config } = await setup(t, { breakHandshake: true }, FULL);
+  const result = await relayMessage(fullConfig(config), message);
+  await gw.idle();
+  assert.match(result.error, /^TLS handshake with 127\.0\.0\.1:\d+ failed: /);
+  assert.doesNotMatch(result.error, /full check/);
+});
+
+test('a 454 reply to STARTTLS fails the message, with no plain retry', async (t) => {
+  const { gw, config } = await setup(t, { starttlsReply: '454 4.7.0 TLS not available due to temporary reason' }, { relay_tls: 'opportunistic' });
+  const result = await relayMessage(config(), message);
+  await gw.idle();
+  assert.equal(result.ok, false);
+  assert.match(result.error, /^TLS handshake with 127\.0\.0\.1:\d+ failed: /);
+  assert.deepEqual(gw.commands, ['EHLO tinpost.test', 'STARTTLS']);
+  assert.deepEqual(neverSent(gw), []);
+});
+
+test('a gateway that speaks at most TLS 1.1 is refused', async (t) => {
+  // Whether the stub can offer TLS 1.1 at all depends on this Node and its OpenSSL; either
+  // way the client must refuse and send nothing, which is what is asserted.
+  const { gw, config } = await setup(t, { maxVersion: 'TLSv1.1' }, { relay_tls: 'required' });
+  const result = await relayMessage(config(), message);
+  await gw.idle();
+  assert.equal(result.ok, false);
+  assert.match(result.error, /^TLS handshake with 127\.0\.0\.1:\d+ failed: /);
+  assert.deepEqual(neverSent(gw), []);
+  assert.equal(gw.received.length, 0);
 });

@@ -190,8 +190,9 @@ export function describeError(err) {
  * Prove the gateway answers, and accepts the credentials if there are any. Connects,
  * greets and logs in, and sends no mail.
  */
-export async function testRelay(db) {
-  const config = relayConfig(db);
+export async function testRelay(db, testOverrides = {}) {
+  // `testOverrides` (for example a trusted `ca`) is for tests only; the app never passes it.
+  const config = { ...relayConfig(db), ...testOverrides };
   const where = relayAddress(config);
   if (config.tls && config.tls !== 'off') return testRelayTls(db, config, describeError);
   const transport = transportFor(config);

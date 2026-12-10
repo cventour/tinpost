@@ -93,22 +93,27 @@ export async function peerCertificateOf({ cert, key }) {
  *   stallHandshake    answer 220 to STARTTLS, then say nothing
  *   port              listen here instead of on a free port (to put another certificate at the same address)
  *   reject            refuse every recipient with a 550
+ *   starttlsReply     answer STARTTLS with this line instead of 220 (and do not upgrade)
+ *   maxVersion        the highest TLS version the gateway will speak, e.g. 'TLSv1.1'
+ *   failSecondEhlo    answer the EHLO that follows the upgrade with a 421
  *
  * `log` is every command line in order, `{ line, secure }`; AUTH lines are logged as
  * the verb and mechanism only. `commands` is the same as plain strings. `passwords`
  * holds every password that reached AUTH, decoded.
  */
-export async function startTlsGateway({ cert, key, starttls = false, auth = null, breakHandshake = false, stallHandshake = false, port = 0, reject = false } = {}) {
+export async function startTlsGateway({ cert, key, starttls = false, auth = null, breakHandshake = false, stallHandshake = false, port = 0, reject = false, starttlsReply = null, maxVersion = null, failSecondEhlo = false } = {}) {
   const log = [];
   const received = [];
   const passwords = [];
   const sockets = new Set();
   let upgraded = 0;
+  let connections = 0;
   let protocol;
   let cipher;
 
   const server = net.createServer((raw) => {
     sockets.add(raw);
+    connections += 1;
     raw.on('close', () => sockets.delete(raw));
     raw.on('error', () => {});
     let socket = raw;
@@ -122,7 +127,10 @@ export async function startTlsGateway({ cert, key, starttls = false, auth = null
     const handleLine = (line) => {
       const verb = line.split(' ')[0].toUpperCase();
       log.push({ line: verb === 'AUTH' ? line.split(' ').slice(0, 2).join(' ') : line, secure });
-      if (verb === 'EHLO' || verb === 'HELO') {
+      if ((verb === 'EHLO' || verb === 'HELO') && secure && failSecondEhlo) {
+        reply('421 Service not available');
+        socket.end();
+      } else if (verb === 'EHLO' || verb === 'HELO') {
         const lines = ['stub'];
         if (starttls && !secure) lines.push('STARTTLS');
         if (auth) lines.push('AUTH PLAIN');
@@ -130,6 +138,7 @@ export async function startTlsGateway({ cert, key, starttls = false, auth = null
         lines.forEach((l, i) => reply(`250${i === lines.length - 1 ? ' ' : '-'}${l}`));
       } else if (verb === 'STARTTLS') {
         if (!starttls || secure) return reply('502 Not available');
+        if (starttlsReply) return reply(starttlsReply);
         reply('220 Ready to start TLS');
         if (breakHandshake) {
           raw.write('this is not a TLS handshake\r\n');
@@ -138,7 +147,7 @@ export async function startTlsGateway({ cert, key, starttls = false, auth = null
         }
         if (stallHandshake) return;
         raw.removeAllListeners('data');
-        const tlsSocket = new tls.TLSSocket(raw, { isServer: true, cert, key });
+        const tlsSocket = new tls.TLSSocket(raw, { isServer: true, cert, key, ...(maxVersion ? { maxVersion, minVersion: 'TLSv1', ciphers: 'DEFAULT@SECLEVEL=0' } : {}) });
         tlsSocket.on('error', () => {});
         tlsSocket.on('secure', () => {
           upgraded += 1;
@@ -215,6 +224,9 @@ export async function startTlsGateway({ cert, key, starttls = false, auth = null
     },
     received,
     passwords,
+    get connections() {
+      return connections;
+    },
     get upgraded() {
       return upgraded;
     },
@@ -223,6 +235,11 @@ export async function startTlsGateway({ cert, key, starttls = false, auth = null
     },
     get cipher() {
       return cipher;
+    },
+    /** Resolves once every connection to the gateway has closed, i.e. the client is done. */
+    async idle(limit = 3000) {
+      const until = Date.now() + limit;
+      while (sockets.size && Date.now() < until) await new Promise((r) => setTimeout(r, 10));
     },
     async close() {
       for (const s of sockets) s.destroy();

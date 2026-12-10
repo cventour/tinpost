@@ -98,16 +98,22 @@ function plainReason(err) {
   return text.trim() || 'unknown error';
 }
 
-/** Certificate verification failures, as Node words them, in plain words. */
+/**
+ * Node's own certificate verification failures, in plain words. Anything else that
+ * goes wrong during a handshake is not a failed check and returns null.
+ */
 function certificateProblem(err, host) {
   const text = cleanText(err?.message || '');
-  if (/self[- ]signed/i.test(text)) return 'the certificate is self-signed';
-  if (/unable to verify the first certificate|unable to get (local )?issuer/i.test(text)) {
+  if (/^self[- ]signed certificate|^self signed certificate in certificate chain/i.test(text)) return 'the certificate is self-signed';
+  if (/^unable to verify the first certificate|^unable to get (local )?issuer certificate/i.test(text)) {
     return 'the certificate is signed by a CA this machine does not trust';
   }
-  if (/altnames|Hostname\/IP/i.test(text)) return `the certificate is not valid for ${cleanText(host)}`;
-  if (/expired/i.test(text)) return 'the certificate has expired';
-  if (/certificate|issuer/i.test(text)) return text.replace(/;.*$/, '');
+  if (/^Hostname\/IP does not match certificate's altnames/i.test(text)) return `the certificate is not valid for ${cleanText(host)}`;
+  if (/^certificate has expired/i.test(text)) return 'the certificate has expired';
+  if (/^certificate is not yet valid/i.test(text)) return 'the certificate is not valid yet';
+  if (/^(certificate (has been revoked|signature failure|chain too long|rejected|untrusted)|unable to get certificate CRL|invalid CA certificate)/i.test(text)) {
+    return text.replace(/;.*$/, '');
+  }
   return null;
 }
 
@@ -140,11 +146,19 @@ async function openSession(config, { checkPin }) {
   } catch (err) {
     connection.close();
     const handshake = connection.upgrading || err.code === 'ETLS' || err.command === 'STARTTLS';
-    const facts = { offered: handshake, used: false };
+    // What actually happened: the upgrade either completed (secure) or it was tried.
+    const facts = { offered: handshake || connection.secure, used: connection.secure };
+    if (connection.secure) {
+      try {
+        Object.assign(facts, factsFromSocket(tlsSocketOf(connection)));
+      } catch {
+        // The facts are a courtesy here; the failure below is what matters.
+      }
+    }
     if (!handshake) return { tls: facts, failure: err, plain: true };
     const problem = config.verify === 'full' ? certificateProblem(err, config.host) : null;
     if (problem) {
-      return { tls: facts, failure: `The gateway's certificate failed the full check: ${problem}. Nothing was sent.` };
+      return { tls: facts, fullCheckProblem: problem, failure: `The gateway's certificate failed the full check: ${problem}. Nothing was sent.` };
     }
     return { tls: facts, failure: `TLS handshake with ${where} failed: ${plainReason(err)}.` };
   }
@@ -235,6 +249,19 @@ export async function relayMessageTls(config, { from, to, raw }, describeError) 
 }
 
 /**
+ * Test connection only, after a failed full check: what certificate is the gateway
+ * presenting? Connects, upgrades without verifying, reads it, and QUITs. No login,
+ * no mail, and the result is never trusted for anything but showing it.
+ */
+async function peekCertificate(config) {
+  const probe = await openSession({ ...config, verify: 'off', tls: 'required', auth: false, ca: undefined }, { checkPin: false });
+  if (!probe.connection) return null;
+  await finish(probe.connection, config.timeout);
+  // Read without verification, so it is marked for the page to say "not verified".
+  return probe.tls.cert ? { ...probe.tls.cert, unverified: true } : null;
+}
+
+/**
  * Test connection over STARTTLS: connect, upgrade, check, log in, QUIT. Sends no mail.
  * In pin mode this is the only thing that writes the pin.
  */
@@ -242,15 +269,31 @@ export async function testRelayTls(db, config, describeError) {
   const where = `${config.host}:${config.port}`;
   const session = await openSession(config, { checkPin: false });
   if (session.failure) {
-    const error = session.plain ? `Could not use ${where}: ${describeError(session.failure)}` : session.failure;
-    return { ok: false, where, error, tls: session.tls, login: 'none' };
+    let { failure: error, tls: facts } = session;
+    if (session.plain) error = `Could not use ${where}: ${describeError(session.failure)}`;
+    if (session.fullCheckProblem) {
+      // So the operator can pin it knowingly: look at the certificate on a second,
+      // check-only connection. It never logs in and never sends mail.
+      const cert = await peekCertificate(config);
+      if (cert) {
+        facts = { ...facts, cert };
+        if (/has expired/.test(session.fullCheckProblem) && cert.validTo) {
+          error = `The gateway's certificate failed the full check: the certificate expired on ${cert.validTo}. Nothing was sent.`;
+        }
+      }
+    }
+    return { ok: false, where, error, tls: facts, login: 'none' };
   }
   const { connection, tls: facts } = session;
 
   let pin;
+  let changedCert = false;
   if (config.verify === 'pin' && facts.used) {
     const previous = config.pin;
     const same = previous && previous.fingerprint === facts.cert.fingerprint && pinApplies(previous, config.host, config.port);
+    // A certificate that differs from the pin for this very address is not trusted
+    // with the password on the run that notices it.
+    changedCert = !same && !!previous && pinApplies(previous, config.host, config.port);
     pin = { status: same ? 'unchanged' : previous ? 'updated' : 'pinned' };
     if (!same) {
       if (previous) pin.previous = previous.fingerprint;
@@ -268,7 +311,9 @@ export async function testRelayTls(db, config, describeError) {
 
   let login = 'none';
   try {
-    if (config.auth) {
+    if (config.auth && changedCert) {
+      login = 'skipped';
+    } else if (config.auth) {
       await step(connection, (done) => connection.login({ user: config.user, pass: config.pass }, done));
       login = facts.used ? 'tls' : 'clear';
     }
@@ -279,10 +324,12 @@ export async function testRelayTls(db, config, describeError) {
   }
 
   const how = facts.used ? ` over ${facts.protocol} (${facts.cipher})` : ', but did not offer STARTTLS, so nothing was encrypted';
+  const accepted = config.auth && login !== 'skipped' ? ` and accepted the login for ${config.user}` : '';
+  const skipped = login === 'skipped' ? ' The certificate changed, so the password was not sent. Press Test connection again to log in with the new pin.' : '';
   return {
     ok: true,
     where,
-    detail: `${where} answered${how}${config.auth ? ` and accepted the login for ${config.user}` : ''}. No mail was sent.`,
+    detail: `${where} answered${how}${accepted}. No mail was sent.${skipped}`,
     tls: facts,
     login,
     ...(pin ? { pin } : {}),
