@@ -91,6 +91,7 @@ export async function peerCertificateOf({ cert, key }) {
  *   auth              { user, pass }: advertise AUTH PLAIN and check it
  *   breakHandshake    answer 220 to STARTTLS, then send garbage and close
  *   stallHandshake    answer 220 to STARTTLS, then say nothing
+ *   dropOnStarttls    destroy the socket on receiving STARTTLS, before any reply
  *   (gw.swapCert({ cert, key }) changes the certificate for later upgrades)
  *   port              listen here instead of on a free port (to put another certificate at the same address)
  *   reject            refuse every recipient with a 550
@@ -102,7 +103,7 @@ export async function peerCertificateOf({ cert, key }) {
  * the verb and mechanism only. `commands` is the same as plain strings. `passwords`
  * holds every password that reached AUTH, decoded.
  */
-export async function startTlsGateway({ cert: initialCert, key: initialKey, starttls = false, auth = null, breakHandshake = false, stallHandshake = false, port = 0, reject = false, starttlsReply = null, maxVersion = null, failSecondEhlo = false } = {}) {
+export async function startTlsGateway({ cert: initialCert, key: initialKey, starttls = false, auth = null, breakHandshake = false, stallHandshake = false, port = 0, reject = false, starttlsReply = null, maxVersion = null, failSecondEhlo = false, dropOnStarttls = false } = {}) {
   let { cert, key } = { cert: initialCert, key: initialKey };
   const log = [];
   const received = [];
@@ -140,6 +141,7 @@ export async function startTlsGateway({ cert: initialCert, key: initialKey, star
         lines.forEach((l, i) => reply(`250${i === lines.length - 1 ? ' ' : '-'}${l}`));
       } else if (verb === 'STARTTLS') {
         if (!starttls || secure) return reply('502 Not available');
+        if (dropOnStarttls) return raw.destroy();
         if (starttlsReply) return reply(starttlsReply);
         reply('220 Ready to start TLS');
         if (breakHandshake || stallHandshake) {

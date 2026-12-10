@@ -29,6 +29,18 @@ export function tlsSocketOf(connection) {
   return socket;
 }
 
+/**
+ * Whether the gateway's EHLO reply advertised STARTTLS. The one place the private
+ * `connection._ehloLines` (the capability lines of the last 2xx EHLO) is read. Unlike
+ * the error that ends a failed upgrade, which can arrive as a dropped connection with
+ * no TLS code at all, this does not depend on how the failure surfaced. Before any EHLO
+ * reply there is nothing advertised, so it is false.
+ */
+export function starttlsAdvertised(connection) {
+  const lines = connection._ehloLines;
+  return Array.isArray(lines) && lines.some((line) => /^STARTTLS\b/i.test(String(line)));
+}
+
 /** Everything the TLS socket can tell us once the upgrade is done. */
 function factsFromSocket(socket) {
   const cert = socket.getPeerCertificate(true);
@@ -145,9 +157,14 @@ async function openSession(config, { checkPin }) {
     await step(connection, (done) => connection.connect(() => done(null)));
   } catch (err) {
     connection.close();
-    const handshake = connection.upgrading || err.code === 'ETLS' || err.command === 'STARTTLS';
-    // What actually happened: the upgrade either completed (secure) or it was tried.
-    const facts = { offered: handshake || connection.secure, used: connection.secure };
+    // STARTTLS advertised and no upgrade yet means
+    // the failure came during the STARTTLS exchange, however it surfaced (a dropped
+    // connection carries no ETLS code).
+    const advertised = starttlsAdvertised(connection);
+    const handshake = connection.upgrading || err.code === 'ETLS' || err.command === 'STARTTLS' || (advertised && !connection.secure);
+    // What actually happened: STARTTLS was on offer, and the upgrade either completed
+    // (secure) or it was tried.
+    const facts = { offered: handshake || advertised || connection.secure, used: connection.secure };
     if (connection.secure) {
       try {
         Object.assign(facts, factsFromSocket(tlsSocketOf(connection)));

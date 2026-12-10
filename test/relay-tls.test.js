@@ -154,6 +154,54 @@ test('If offered: a handshake that breaks fails the message, sends nothing, and 
   assert.equal(gw.received.length, 0);
 });
 
+// A gateway that advertises STARTTLS and drops the connection on the command, before
+// any reply, fails the way a ECONNECTION does (no ETLS code, no upgrade begun). The
+// STARTTLS was still offered, so that is what must be reported.
+for (const mode of ['opportunistic', 'required']) {
+  test(`${mode}: a gateway that drops the connection on STARTTLS is a failed upgrade, not "not offered"`, async (t) => {
+    const { gw, config } = await setup(t, { dropOnStarttls: true, auth: { user: 'u', pass: 'secret-pw' } }, { relay_tls: mode, ...LOGIN });
+    const result = await relayMessage(config(), message);
+    await gw.idle();
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.tls, { offered: true, used: false });
+    assert.match(result.error, new RegExp(`^TLS handshake with 127\\.0\\.0\\.1:${gw.port} failed: .+\\.$`));
+    assert.doesNotMatch(result.error, /did not offer/);
+    assert.deepEqual(gw.commands, ['EHLO tinpost.test', 'STARTTLS']);
+    assert.equal(gw.connections, 1);
+    assert.deepEqual(noMailCommands(gw), []);
+    assert.equal(gw.received.length, 0);
+  });
+}
+
+test('Test connection: a gateway that drops the connection on STARTTLS reports a failed upgrade', async (t) => {
+  const { gw, lab } = await setup(t, { dropOnStarttls: true }, { relay_tls: 'opportunistic' });
+  const probe = await testRelay(lab.db);
+  await gw.idle();
+  assert.equal(probe.ok, false);
+  assert.deepEqual(probe.tls, { offered: true, used: false });
+  assert.match(probe.error, /^TLS handshake with 127\.0\.0\.1:\d+ failed: /);
+  assert.deepEqual(gw.commands, ['EHLO tinpost.test', 'STARTTLS']);
+});
+
+test('the EHLO capability lines the relay client reads are still where nodemailer keeps them', async (t) => {
+  const { starttlsAdvertised } = await import('../src/relay-tls.js');
+  for (const [starttls, expected] of [[true, true], [false, false]]) {
+    const plain = await startTlsGateway({ ...certs.selfSigned, starttls });
+    t.after(() => plain.close());
+    const connection = new SMTPConnection({ host: '127.0.0.1', port: plain.port, secure: false, ignoreTLS: true, name: 'tinpost.test', tls: { rejectUnauthorized: false } });
+    connection.on('error', () => {});
+    await new Promise((resolve, reject) => {
+      connection.once('error', reject);
+      connection.connect(resolve);
+    });
+    t.after(() => connection.close());
+    assert.ok(Array.isArray(connection._ehloLines), 'nodemailer renamed or removed SMTPConnection._ehloLines: the relay client reads it to tell "not offered" from "failed"');
+    assert.equal(starttlsAdvertised(connection), expected);
+  }
+  assert.equal(starttlsAdvertised({}), false);
+  assert.equal(starttlsAdvertised({ _ehloLines: ['PIPELINING', 'starttls'] }), true);
+});
+
 // ---------- Required ----------
 
 test('Required: a TLS gateway gets the message', async (t) => {
