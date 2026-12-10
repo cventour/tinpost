@@ -224,6 +224,8 @@ export async function relayMessageTls(config, { from, to, raw }, describeError) 
   }
   const { connection, tls: facts } = session;
 
+  // Every check has passed: from here the gateway is handed the login or the envelope.
+  const reached = { reachedGateway: true };
   try {
     if (config.auth) {
       await step(connection, (done) => connection.login({ user: config.user, pass: config.pass }, done));
@@ -240,10 +242,12 @@ export async function relayMessageTls(config, { from, to, raw }, describeError) 
       response: info.response,
       error: rejected.length ? rejectedDetail || `The gateway refused ${rejected.join(', ')}` : undefined,
       tls: facts,
+      // Only a failure needs to say whether the gateway was reached.
+      ...(rejected.length ? reached : {}),
     };
   } catch (err) {
     connection.close();
-    return failed(describeError(err), facts);
+    return { ...failed(describeError(err), facts), ...reached };
   }
 }
 

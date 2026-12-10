@@ -338,8 +338,8 @@ export class Delivery extends EventEmitter {
       origin,
       relayStatus: 'failed',
       relayDetail: `Could not relay to ${where} for ${failed.join(', ')}: ${result.error}`,
-      // Only when it went over TLS and the gateway then refused it.
-      relayTls: result.tls?.used === true ? tlsRecord(result.tls) : null,
+      // Only when it went over TLS, passed every check, and the gateway then refused it.
+      relayTls: result.reachedGateway && result.tls?.used === true ? tlsRecord(result.tls) : null,
       event: { sourceIp, via, relay: direction, response: result.error },
     });
   }

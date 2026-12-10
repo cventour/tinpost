@@ -6,6 +6,8 @@ import { importBuffer } from '../src/import.js';
 import { Timeline } from '../src/timeline.js';
 import { makeCerts, startTlsGateway } from './tls-fixtures.js';
 import { parseTlsRecord } from '../src/tlsinfo.js';
+import { testRelay } from '../src/relay.js';
+import { inspectMessage } from '../src/inspect.js';
 
 /**
  * What delivery does with the TLS facts: the per-message record, the Relay log lines
@@ -144,6 +146,49 @@ test('Required, plain gateway: stored as failed with the exact error, nothing re
   assert.ok(logs.some((l) => l.startsWith('relay: could not relay') && l.includes(err)));
   assert.equal(gw.received.length, 0);
   assert.ok(!gw.commands.includes('DATA'));
+});
+
+/** The Inspect route for a stored message, built the way the inspect page builds it. */
+const routeOf = (lab, id) => {
+  const m = stored(lab, id);
+  return inspectMessage({
+    rawHead: Buffer.from('From: a@lab.local\r\nTo: b@example.test\r\nSubject: hi\r\n\r\nbody\r\n'),
+    from: { address: m.from_addr, name: m.from_name },
+    html: null,
+    attachments: [],
+    message: m,
+    events: lab.db.getEventsForMessage(id),
+  }).route;
+};
+const mentionsTls = (route) => /TLSv|ESMTP over/.test(JSON.stringify(route)) || route.some((h) => h.tls);
+
+test('failed before the gateway was given anything (pin mismatch): no TLS is stored or shown', async (t) => {
+  const { gw, lab, delivery } = await setup(t, {}, { relay_tls: 'required', relay_tls_verify: 'pin' });
+  assert.equal((await testRelay(lab.db)).pin.status, 'pinned');
+  gw.swapCert(certs.selfSigned2);
+  const r = await send(delivery);
+  const m = stored(lab, r.id);
+  assert.equal(m.relay_status, 'failed');
+  assert.ok(m.relay_detail.includes('Nothing was sent'));
+  assert.equal(m.relay_tls, null);
+  assert.equal(gw.received.length, 0);
+  assert.equal(mentionsTls(routeOf(lab, r.id)), false);
+});
+
+test('failed after the gateway got the envelope (recipient refused): the TLS facts stay on the message and its hop', async (t) => {
+  const { lab, delivery } = await setup(t, { reject: true }, { relay_tls: 'required' });
+  const r = await send(delivery);
+  const m = stored(lab, r.id);
+  assert.equal(m.relay_status, 'failed');
+  assert.equal(parseTlsRecord(m.relay_tls).tls, true);
+  assert.equal(mentionsTls(routeOf(lab, r.id)), true);
+});
+
+test('Required, plain gateway: the failed message and its hop show nothing about TLS', async (t) => {
+  const { lab, delivery } = await setup(t, { starttls: false }, { relay_tls: 'required' });
+  const r = await send(delivery);
+  assert.equal(stored(lab, r.id).relay_tls, null);
+  assert.equal(mentionsTls(routeOf(lab, r.id)), false);
 });
 
 // ---------- mail coming back from the gateway ----------
