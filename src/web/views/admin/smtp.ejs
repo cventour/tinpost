@@ -123,7 +123,7 @@
 
 <h2>Running now</h2>
 <table class="kv">
-  <tr><th>SMTP</th><td><code><%= listeners.host %>:<%= listeners.smtpPort %></code> &mdash; <%= values.smtp_auth === '1' ? 'any credentials' : 'no AUTH' %>, no TLS</td></tr>
+  <tr><th>SMTP</th><td><code><%= listeners.host %>:<%= listeners.smtpPort %></code> &mdash; <%= values.smtp_auth === '1' ? 'any credentials' : 'no AUTH' %>, no TLS<%= starttlsForGateway ? ', STARTTLS for the gateway only' : '' %></td></tr>
   <tr><th>Web</th><td><code>http://<%= listeners.host %>:<%= listeners.httpPort %></code></td></tr>
   <tr><th>Data directory</th><td><code><%= listeners.dataDir %></code></td></tr>
 </table>

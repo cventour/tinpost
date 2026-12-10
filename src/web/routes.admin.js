@@ -102,6 +102,7 @@ export async function registerAdminRoutes(app) {
       values,
       overridden,
       pending: pendingRestart(db, running, { overridden }),
+      starttlsForGateway: !!serverTlsFacts()?.subject,
       listeners: {
         host: config.host,
         smtpPort: running.smtp_port,

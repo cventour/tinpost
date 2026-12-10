@@ -41,7 +41,7 @@ async function setup(t, { gateway = null } = {}) {
       payload: new URLSearchParams(form).toString(),
     });
   const get = () => web.app.inject({ method: 'GET', url: '/admin/relay' });
-  return { lab, lines, post, get, gw };
+  return { lab, lines, post, get, gw, app: web.app };
 }
 
 const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/&mdash;/g, '—').replace(/&#34;/g, '"').replace(/\s+/g, ' ');
@@ -237,6 +237,24 @@ test('certificate and key rows are muted while accepting STARTTLS is Off, and no
   const on = await post('/admin/relay', { ...FORM, smtp_starttls: '1', smtp_tls_cert: join(dir, 'c.pem'), smtp_tls_key: join(dir, 'k.pem') });
   assert.equal(on.statusCode, 200);
   assert.ok(!row(on.body, 'smtp_tls_cert')[1] && !row(on.body, 'smtp_tls_key')[1]);
+});
+
+test('SMTP page: Running now says "no TLS" by default and adds the gateway-only STARTTLS only when it is on and loads', async (t) => {
+  const { post, app, lab } = await setup(t);
+  const running = async () => (await app.inject({ method: 'GET', url: '/admin' })).body.match(/<th>SMTP<\/th><td>(.*?)<\/td>/s)?.[1] ?? 'NO MATCH';
+  assert.match(await running(), /, no TLS$/);
+  const dir = mkdtempSync(join(tmpdir(), 'tinpost-smtp-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'c.pem'), certs.leaf.cert);
+  writeFileSync(join(dir, 'k.pem'), certs.leaf.key);
+  await post('/admin/relay', { ...FORM, smtp_starttls: '1', smtp_tls_cert: join(dir, 'c.pem'), smtp_tls_key: join(dir, 'k.pem') });
+  assert.match(await running(), /, no TLS, STARTTLS for the gateway only$/);
+  // On, but the certificate no longer loads: the page does not claim it.
+  rmSync(join(dir, 'c.pem'));
+  assert.match(await running(), /, no TLS$/);
+  // Off again.
+  lab.db.setSetting('smtp_starttls', '0');
+  assert.match(await running(), /, no TLS$/);
 });
 
 // ---------- Test connection ----------
