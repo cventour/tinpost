@@ -202,6 +202,12 @@ test('an oversized transfer is cut off rather than read to the end', async (t) =
     if ((sent / chunk.length) % 8 === 0) await new Promise((r) => setImmediate(r));
   }
   await until(/^552 /m, 2000);
+  // The close event can land a few ms after the 552 under load; give it a bounded wait.
+  await new Promise((res) => {
+    const waitStart = Date.now();
+    const tick = () => (closed || Date.now() - waitStart > 2000 ? res() : setTimeout(tick, 15));
+    tick();
+  });
 
   assert.match(replies, /^552 /m, 'the sender is told why, rather than just dropped');
   assert.ok(closed, 'and the connection is closed rather than left reading');
