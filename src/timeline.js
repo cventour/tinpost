@@ -18,10 +18,11 @@ export class Timeline extends EventEmitter {
   }
 
   /**
-   * @param {{ kind: 'delivered'|'relayed'|'returned'|'failed'|'refused'|'connection',
+   * @param {{ kind: 'delivered'|'imported'|'relayed'|'returned'|'failed'|'refused'|'connection',
    *           sourceIp?: string|null, via?: string, fromAddr?: string|null, toAddrs?: string|null,
    *           subject?: string|null, messageId?: number|null, openAs?: string|null,
    *           relay?: string|null, response?: string|null }} event
+   *   `via` is 'smtp', 'webmail', 'gateway' or 'import'; an imported message is never relayed.
    */
   record(event) {
     try {

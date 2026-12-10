@@ -24,6 +24,7 @@ export const RANGES = {
  */
 export const CATEGORIES = [
   ['delivered', 'Delivered locally'],
+  ['imported', 'Imported'],
   ['relayed', 'Relayed to gateway'],
   ['returned', 'Returned by gateway'],
   ['failed', 'Relay failed'],
@@ -37,6 +38,7 @@ const PAGE = 200;
 
 const KIND_LABEL = {
   delivered: 'Delivered',
+  imported: 'Imported',
   relayed: 'Relayed',
   returned: 'Returned',
   failed: 'Relay failed',
@@ -51,7 +53,7 @@ const RELAY_LABEL = {
   upstream: 'Via gateway',
 };
 
-const VIA_LABEL = { smtp: 'SMTP', webmail: 'Webmail', gateway: 'Gateway' };
+const VIA_LABEL = { smtp: 'SMTP', webmail: 'Webmail', gateway: 'Gateway', import: 'Import' };
 
 /**
  * The chart's series: one per category. A relay failure (the gateway said no, or
@@ -60,6 +62,7 @@ const VIA_LABEL = { smtp: 'SMTP', webmail: 'Webmail', gateway: 'Gateway' };
  */
 const SERIES = [
   ['delivered', 'Delivered locally'],
+  ['imported', 'Imported'],
   ['relayed', 'Relayed to gateway'],
   ['returned', 'Returned by gateway'],
   ['failed', 'Relay failed'],
@@ -241,9 +244,9 @@ export function chartModel(marks, from, to) {
   const size = (to - from) / BUCKETS;
   const buckets = Array.from({ length: BUCKETS }, (_, i) => ({
     start: new Date(from.getTime() + i * size),
-    counts: { delivered: 0, relayed: 0, returned: 0, failed: 0, refused: 0, connection: 0 },
+    counts: { delivered: 0, imported: 0, relayed: 0, returned: 0, failed: 0, refused: 0, connection: 0 },
   }));
-  const totals = { delivered: 0, relayed: 0, returned: 0, failed: 0, refused: 0, connection: 0 };
+  const totals = { delivered: 0, imported: 0, relayed: 0, returned: 0, failed: 0, refused: 0, connection: 0 };
 
   for (const mark of marks) {
     const series = mark.kind;
@@ -270,7 +273,7 @@ export function chartModel(marks, from, to) {
     }),
     ticks: Array.from({ length: 7 }, (_, i) => fmtAxis(new Date(from.getTime() + (span * i) / 6), span)),
     legend: SERIES.map(([k, label]) => ({ kind: k, label, count: totals[k] })),
-    messages: totals.delivered + totals.relayed + totals.returned + totals.failed + totals.refused,
+    messages: totals.delivered + totals.imported + totals.relayed + totals.returned + totals.failed + totals.refused,
     connections: totals.connection,
   };
 }
@@ -288,7 +291,7 @@ export function eventRow(e, span) {
     to: e.to_addrs || '',
     subject: e.subject || '',
     result: KIND_LABEL[e.kind] ?? e.kind,
-    relay: RELAY_LABEL[e.relay] ?? (e.kind === 'connection' || e.kind === 'refused' ? '—' : 'None · local'),
+    relay: RELAY_LABEL[e.relay] ?? (e.kind === 'connection' || e.kind === 'refused' ? '—' : e.kind === 'imported' ? 'Not relayed' : 'None · local'),
     relayed: !!e.relay,
     response: e.response || '—',
     // Only a stored message can be opened; a connection or a refusal left nothing behind.

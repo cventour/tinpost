@@ -74,14 +74,20 @@ export function domainsInvolved({ from, recipients = [] }) {
  * the log line is more useful than the boolean.
  *
  * @param {import('./db.js').Db} db
- * @param {{ from?: string, recipients?: string[], attachmentCount?: number }} message
+ * With `ignoreDomainPolicy` the per-domain settings and the default are not consulted:
+ * the caller has been asked to scan (an operator ticking the box on an import), so only
+ * the global switch and "nothing to scan" can still say no.
+ *
+ * @param {{ from?: string, recipients?: string[], attachmentCount?: number, ignoreDomainPolicy?: boolean }} message
  */
-export function scanDecision(db, { from, recipients = [], attachmentCount = 0 } = {}) {
+export function scanDecision(db, { from, recipients = [], attachmentCount = 0, ignoreDomainPolicy = false } = {}) {
   const config = icapConfig(db);
   if (!config.enabled) return { scan: false, reason: 'ICAP scanning is off', config, domains: [] };
   if (!attachmentCount) return { scan: false, reason: 'no attachments', config, domains: [] };
 
   const domains = domainsInvolved({ from, recipients });
+  if (ignoreDomainPolicy) return { scan: true, reason: 'scanning was asked for', config, domains, asked: domains, exempt: [] };
+
   const asked = [];
   const exempt = [];
   for (const domain of domains) {
@@ -128,15 +134,17 @@ export class Scanner {
    * Scan a message's attachments and either return a summary or throw.
    *
    * @param {{ attachments: Array<{ filename: string, contentType: string, content: Buffer }>,
-   *           from?: string, recipients?: string[], origin?: string, subject?: string }} message
+   *           from?: string, recipients?: string[], origin?: string, subject?: string,
+   *           ignoreDomainPolicy?: boolean }} message
    * @returns {Promise<{ scanned: boolean, reason: string, results?: Array<object> }>}
    * @throws {ScanRejected} when the message must not be delivered.
    */
-  async check({ attachments = [], from, recipients = [], origin = 'smtp', subject = '' } = {}) {
+  async check({ attachments = [], from, recipients = [], origin = 'smtp', subject = '', ignoreDomainPolicy = false } = {}) {
     const decision = scanDecision(this.#db, {
       from,
       recipients,
       attachmentCount: attachments.length,
+      ignoreDomainPolicy,
     });
     if (!decision.scan) return { scanned: false, reason: decision.reason };
 

@@ -4,6 +4,19 @@ Every release, in plain language. Newest first.
 
 ---
 
+## v0.9.0 — 7 December 2026
+
+- New: **Import .eml.** An Import button sits next to Compose, and
+  `tinpost import <mailbox> <files…>` does the same from the command line. A
+  reported phishing sample or a gateway save can be dropped into a mailbox byte
+  for byte — nothing is sent, relayed or looked up. Imports are badged in the
+  inbox and recorded on the Timeline as imported, so they never look like mail
+  Tinpost actually received. You can keep the original Date, optionally scan
+  attachments with ICAP (the verdict is recorded; the sample is kept either
+  way), and mark the messages unread. Files that are not RFC 822, such as
+  Outlook .msg, are rejected with a reason; the rest of the batch still
+  imports.
+
 ## v0.8.0 — 26 November 2026
 
 - New: **Every message now has an Inspect tab.** It shows who really sent it, the route it

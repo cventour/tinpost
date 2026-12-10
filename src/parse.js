@@ -137,3 +137,36 @@ export function htmlToText(html) {
     .join('\n')
     .trim();
 }
+
+const CFBF_MAGIC = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+
+/**
+ * Is this buffer an RFC 822 message? Returns null when it is, or the reason it is not.
+ *
+ * mailparser will "parse" almost anything, so a successful parse proves nothing; this
+ * looks at the bytes instead. It goes by content, never by file name: a valid message
+ * called notes.txt imports, and an Outlook .msg called sample.eml does not.
+ */
+export function checkRfc822(buf) {
+  if (!buf || !buf.length) return 'empty file';
+  // An Outlook .msg is a compound file, not a message. It is not converted here.
+  if (buf.length >= 8 && buf.subarray(0, 8).equals(CFBF_MAGIC)) return 'not RFC 822 (Outlook .msg)';
+
+  // Only the header block and a little beyond it matter, and latin1 maps bytes 1:1.
+  const head = buf.subarray(0, 1024 * 1024).toString('latin1');
+  const first = /^[^\r\n]*/.exec(head)[0];
+  // A header field: a printable field name, then a colon. "http://..." is a URL, not a field.
+  if (!/^[A-Za-z0-9!#$%&'*+\-.^_`|~]+:(?!\/\/)/.test(first)) return 'not RFC 822 (no message headers)';
+  if (!/\r?\n\r?\n/.test(head)) return 'not RFC 822 (no blank line after the headers)';
+  return null;
+}
+
+/** An uploaded file name made safe to display and to record. It is never used as a path. */
+export function sanitiseUploadName(name) {
+  return String(name ?? 'attachment')
+    .replace(/[\r\n\t\0]/g, '')
+    .split(/[\\/]/)
+    .pop()
+    .replace(/^\.+/, '')
+    .slice(0, 200) || 'attachment';
+}

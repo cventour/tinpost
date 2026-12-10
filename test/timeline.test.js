@@ -250,21 +250,21 @@ test('the category pills are switches: each hides its own rows, All turns every 
   const all = await lab.app.inject({ method: 'GET', url: '/timeline' });
   assert.match(all.body, /role="button" aria-pressed="true" class="on">\s*All/);
   // Refused, switched on, links to every category but itself.
-  assert.match(all.body, /href="\/timeline\?show=delivered%2Crelayed%2Creturned%2Cfailed%2Cconnection" role="button" aria-pressed="true"/);
+  assert.match(all.body, /href="\/timeline\?show=delivered%2Cimported%2Crelayed%2Creturned%2Cfailed%2Cconnection" role="button" aria-pressed="true"/);
 
-  const noRefused = await lab.app.inject({ method: 'GET', url: '/timeline?show=delivered,relayed,returned,failed,connection' });
+  const noRefused = await lab.app.inject({ method: 'GET', url: '/timeline?show=delivered,imported,relayed,returned,failed,connection' });
   assert.doesNotMatch(noRefused.body, /Relay denied/);
   assert.match(noRefused.body, /Kept/);
   assert.match(noRefused.body, /role="button" aria-pressed="false" class="">\s*All/);
   // Switching Refused back on restores the full set, which is the bare page.
   assert.match(noRefused.body, /href="\/timeline" role="button" aria-pressed="false" class=""\s+title="Show refused"/);
   // The live counter is told what this view shows.
-  assert.match(noRefused.body, /data-show="delivered,relayed,returned,failed,connection"/);
+  assert.match(noRefused.body, /data-show="delivered,imported,relayed,returned,failed,connection"/);
 
   const none = await lab.app.inject({ method: 'GET', url: '/timeline?show=none' });
   assert.match(none.body, /Every category is switched off/);
 
-  assert.deepEqual(parseShow(undefined), ['delivered', 'relayed', 'returned', 'failed', 'refused', 'connection']);
+  assert.deepEqual(parseShow(undefined), ['delivered', 'imported', 'relayed', 'returned', 'failed', 'refused', 'connection']);
   assert.deepEqual(parseShow('connection,failed,bogus'), ['failed', 'connection']);
   assert.deepEqual(parseShow('none'), []);
 });

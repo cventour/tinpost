@@ -323,6 +323,7 @@ export function parseReceived(value) {
 
 function buildRoute(headers, { message, events }) {
   const notes = [];
+  let routeNote = null;
   const received = headers.filter((h) => h.name === 'received');
   let list = received;
   if (received.length > MAX_HOPS) {
@@ -375,6 +376,7 @@ function buildRoute(headers, { message, events }) {
   }
 
   const record = (hop) => hops.push({ with: '', ips: [], hosts: [], findings: [], source: 'tinpost record', ...hop });
+  let importedAt = null;
   if (evs.length) {
     for (const e of evs) {
       const t = e.at ? Date.parse(e.at) : NaN;
@@ -386,6 +388,10 @@ function buildRoute(headers, { message, events }) {
           time,
           findings: [finding('info', 'webmail_origin', 'Sent from the webmail: there is no inbound SMTP hop for this message.')],
         });
+      } else if (e.via === 'import') {
+        // Put in from a file: Tinpost did not receive it, so there is no SMTP hop and no
+        // delay to measure from its own record. The note below says so.
+        importedAt ??= time;
       } else if (e.via === 'gateway') {
         record({
           from: `upstream gateway${e.source_ip ? ' ' + vis(e.source_ip, 80) : ''}`,
@@ -430,9 +436,18 @@ function buildRoute(headers, { message, events }) {
         time,
         findings: [finding('info', 'webmail_origin', 'Sent from the webmail: there is no inbound SMTP hop for this message.')],
       });
+    } else if (message.origin === 'import') {
+      importedAt ??= time;
     } else {
       record({ from: '(source address not recorded)', by: 'Tinpost', with: 'SMTP', time });
     }
+  }
+  if (evs.some((e) => e.via === 'import') || message?.origin === 'import') {
+    if (importedAt === null && message?.received_at) {
+      const t = Date.parse(message.received_at);
+      if (!Number.isNaN(t)) importedAt = t;
+    }
+    routeNote = `Imported from a file${importedAt === null ? '' : ` on ${fmtTime(importedAt)} UTC`}; the route above is what the headers claim.`;
   }
   if (message?.relay_status === 'failed') {
     record({
@@ -476,7 +491,7 @@ function buildRoute(headers, { message, events }) {
     if (h.time !== null) prev = h.time;
     return row;
   });
-  return { rows, notes, hops };
+  return { rows, notes, hops, routeNote };
 }
 
 // ----------------------------------------------------------------------- links
@@ -974,7 +989,7 @@ export function inspectMessage(input) {
 
   const headers = safe('Headers', () => parseHeaders(input.rawHead), []);
   const sender = safe('Sender', () => buildSender(headers, { fromAddr: input.from?.address ?? '', fromName: input.from?.name ?? '' }), []);
-  const routeBuilt = safe('Route', () => buildRoute(headers, { message: input.message, events: input.events }), { rows: [], notes: [], hops: [] });
+  const routeBuilt = safe('Route', () => buildRoute(headers, { message: input.message, events: input.events }), { rows: [], notes: [], hops: [], routeNote: null });
   const linksBuilt = safe('Links', () => buildLinks(input.html), { rows: [], notes: [], iocs: [] });
   let atts = input.attachments ?? [];
   const total = Math.max(input.attachmentsTotal ?? 0, atts.length);
@@ -1029,6 +1044,7 @@ export function inspectMessage(input) {
     notes,
     sender,
     route: routeBuilt.rows,
+    routeNote: routeBuilt.routeNote ?? null,
     links: linksBuilt.rows,
     attachments,
     iocs: { domains: domainsKept, urls: urlsKept, ips: ipsKept, hashes },

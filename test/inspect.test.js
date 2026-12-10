@@ -180,6 +180,33 @@ test('a webmail message says plainly that it has no inbound SMTP hop', () => {
   assert.ok(find(r.route, 'webmail_origin'));
 });
 
+test('an imported message shows only its header hops, with an import note and no Tinpost SMTP hop', () => {
+  const r = run({
+    rawHead: head([
+      'Received: from mx.corp.test by mailbox.corp.test; Mon, 12 Jan 2026 09:31:00 +0000',
+      'Received: from mid.evil.test ([203.0.113.9]) by mx.corp.test; Mon, 12 Jan 2026 09:30:00 +0000',
+      'From: bob@corp.test',
+    ]),
+    message: { origin: 'import', received_at: '2026-11-26T10:00:00Z' },
+    events: [{ at: '2026-11-26T10:00:01.000Z', kind: 'imported', via: 'import', source_ip: '127.0.0.1' }],
+  });
+  assert.deepEqual(r.route.map((x) => x.source), ['header', 'header']);
+  assert.ok(r.route.every((x) => x.with !== 'SMTP' && !/127\.0\.0\.1|Tinpost/.test(x.from + x.by)));
+  assert.equal(r.route[0].delaySeconds, null, 'no delay on the first hop');
+  assert.equal(r.route[1].delaySeconds, 60, 'the only delay is between the two header hops');
+  assert.equal(r.routeNote, 'Imported from a file on 2026-11-26 10:00:01 UTC; the route above is what the headers claim.');
+  assert.deepEqual(r.notes, [], 'the import note is not in the shared notes');
+});
+
+test('an imported message with no Received headers still gets the import note and an empty route', () => {
+  for (const events of [[{ at: '2026-11-26T10:00:01.000Z', via: 'import' }], []]) {
+    const r = run({ message: { origin: 'import', received_at: '2026-11-26T10:00:00Z' }, events });
+    assert.equal(r.route.length, 0);
+    assert.equal(r.notes.length, 0);
+    assert.match(r.routeNote, /^Imported from a file on 2026-11-26 10:00:0[01] UTC; the route above is what the headers claim\.$/);
+  }
+});
+
 test('the relay stamp header becomes a hop when no event describes the relay', () => {
   const r = run({
     rawHead: head(['X-Tinpost-Relayed: lab; Thu, 26 Nov 2026 09:00:00 GMT', 'From: bob@corp.test']),

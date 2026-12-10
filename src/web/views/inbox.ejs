@@ -12,6 +12,7 @@
     <a class="tab <%= folder === 'sent' ? 'on' : '' %>" href="/mail?folder=sent">Sent</a>
     <span class="spacer"></span>
     <span class="live-dot" data-live-state="connecting" title="Live updates">live</span>
+    <a class="btn small ghost" href="/import" data-import-open>Import .eml</a>
     <a class="btn small" href="/compose">Compose</a>
   </div>
 
@@ -23,6 +24,7 @@
           <span class="subject"><%= m.subject || '(no subject)' %></span>
           <span class="snippet"><%= m.snippet %></span>
           <span class="meta">
+            <% if (m.imported) { %><span class="tag imported" title="Imported from a file; it did not arrive over SMTP">imported</span><% } %>
             <% if (m.has_attachments) { %><svg class="ico clip" viewBox="0 0 24 24" aria-label="Has attachments" role="img"><use href="#i-clip"/></svg><% } %>
             <time datetime="<%= m.date_utc %>"><%= fmtDate(m.date_utc) %></time>
           </span>
@@ -39,5 +41,10 @@
     <% } %>
   </p>
 </section>
+
+<%# Over the inbox: the same form as the Import page, opened in place by app.js. %>
+<dialog class="import-dialog" data-import-dialog aria-labelledby="import-title">
+  <%- include('partials/import-form', { results: null, error: null, options: { keepDate: true, scan: false, unread: true }, maxSize: locals.maxSize, maxFiles: locals.maxFiles }) %>
+</dialog>
 
 <%- include('partials/foot') %>

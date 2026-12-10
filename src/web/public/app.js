@@ -50,6 +50,9 @@
         '<span class="subject">' + esc(m.subject || '(no subject)') + '</span>' +
         '<span class="snippet">' + esc(m.snippet) + '</span>' +
         '<span class="meta">' +
+        (m.imported
+          ? '<span class="tag imported" title="Imported from a file; it did not arrive over SMTP">imported</span>'
+          : '') +
         (m.hasAttachments
           ? '<svg class="ico clip" viewBox="0 0 24 24" aria-label="Has attachments" role="img"><use href="#i-clip"/></svg>'
           : '') +
@@ -114,6 +117,9 @@
     } else {
       startPolling();
     }
+
+    // The import dialog tells the page when it has stored something.
+    document.addEventListener('tinpost:imported', function () { refresh(); });
 
     // Catch up immediately when the tab is brought back to the foreground.
     document.addEventListener('visibilitychange', function () {
@@ -719,8 +725,130 @@
     });
   }
 
+  /* ---------- import ---------- */
+
+  /* Upgrades the Import form, which works as a plain page without any of this: files
+     can be dropped on it, and the results replace the page's table in place. The
+     dialog over the inbox and the /import page share this. */
+  function initImport(form, dialog) {
+    var input = form.querySelector('[data-import-files]');
+    var drop = form.querySelector('[data-import-drop]');
+    var chosen = form.querySelector('[data-import-chosen]');
+    var box = form.querySelector('[data-import-results]');
+    var rows = form.querySelector('[data-import-rows]');
+    var submit = form.querySelector('[data-import-submit]');
+
+    function showChosen() {
+      var n = input.files ? input.files.length : 0;
+      chosen.textContent = n ? n + (n === 1 ? ' file ready: ' : ' files ready: ') + Array.prototype.map.call(input.files, function (f) { return f.name; }).join(', ') : '';
+    }
+    input.addEventListener('change', showChosen);
+
+    ['dragenter', 'dragover'].forEach(function (t) {
+      drop.addEventListener(t, function (ev) { ev.preventDefault(); drop.classList.add('over'); });
+    });
+    ['dragleave', 'drop'].forEach(function (t) {
+      drop.addEventListener(t, function () { drop.classList.remove('over'); });
+    });
+    drop.addEventListener('drop', function (ev) {
+      ev.preventDefault();
+      if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length) {
+        input.files = ev.dataTransfer.files;
+        showChosen();
+      }
+    });
+
+    function cell(text) {
+      var td = document.createElement('td');
+      td.textContent = text;
+      return td;
+    }
+
+    function render(results) {
+      rows.textContent = '';
+      results.forEach(function (r) {
+        var tr = document.createElement('tr');
+        tr.className = r.ok ? 'ok' : 'bad';
+        var name = cell(r.filename);
+        name.className = 'fname';
+        var subj = document.createElement('td');
+        subj.className = 'subj';
+        if (r.ok && r.id) {
+          var a = document.createElement('a');
+          a.href = '/mail/' + r.id;
+          a.textContent = r.subject || '(no subject)';
+          subj.appendChild(a);
+        } else {
+          subj.textContent = r.subject || '';
+        }
+        var res = document.createElement('td');
+        var tag = document.createElement('span');
+        tag.className = 'tag ' + (r.ok ? 'ok' : 'bad');
+        tag.textContent = r.result;
+        res.appendChild(tag);
+        tr.appendChild(name); tr.appendChild(subj); tr.appendChild(res);
+        rows.appendChild(tr);
+      });
+      box.hidden = !results.length;
+    }
+
+    function fail(message) {
+      render([{ filename: '', ok: false, subject: '', result: message }]);
+    }
+
+    form.addEventListener('submit', function (ev) {
+      if (typeof fetch !== 'function' || typeof FormData !== 'function') return; /* plain post */
+      ev.preventDefault();
+      if (!input.files || !input.files.length) { fail('Choose at least one .eml file to import.'); return; }
+      submit.disabled = true;
+      submit.textContent = 'Importing...';
+      fetch(form.action, { method: 'POST', body: new FormData(form), headers: { accept: 'application/json' } })
+        .then(function (r) {
+          return r.json().then(
+            function (data) { return data; },
+            function () { return { error: r.status === 413 ? 'Too large: that is more than one import can carry.' : 'The import did not complete (' + r.status + ').' }; }
+          );
+        })
+        .then(function (data) {
+          if (data.results && data.results.length) render(data.results);
+          else fail(data.error || 'Nothing was imported.');
+          if (data.results && data.results.some(function (r) { return r.ok; })) {
+            document.dispatchEvent(new CustomEvent('tinpost:imported'));
+          }
+          input.value = '';
+          showChosen();
+        })
+        .catch(function () { fail('Could not reach Tinpost. Nothing was imported.'); })
+        .then(function () { submit.disabled = false; submit.textContent = 'Import'; });
+    });
+
+    if (dialog) {
+      var close = form.querySelector('[data-import-close]');
+      if (close) close.addEventListener('click', function (ev) { ev.preventDefault(); dialog.close(); });
+    }
+  }
+
+  function initImportDialog(dialog, opener) {
+    if (typeof dialog.showModal !== 'function') return; /* the link goes to the page */
+    initImport(dialog.querySelector('[data-import-form]'), dialog);
+    opener.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      dialog.showModal();
+    });
+    /* A click on the backdrop is a click on the dialog element itself. */
+    dialog.addEventListener('click', function (ev) { if (ev.target === dialog) dialog.close(); });
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
     initNumberWheelGuard();
+
+    var importDialog = document.querySelector('[data-import-dialog]');
+    var importOpen = document.querySelector('[data-import-open]');
+    if (importDialog && importOpen) initImportDialog(importDialog, importOpen);
+    else {
+      var importForm = document.querySelector('[data-import-form]');
+      if (importForm) initImport(importForm, null);
+    }
 
     var tlPage = document.querySelector('[data-tl-page]');
     if (tlPage) initTimeline(tlPage);

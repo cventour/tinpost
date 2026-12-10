@@ -98,6 +98,9 @@ does not protect and how to report a vulnerability.
   who really sent it, the route it took, where its links really go and what its
   attachments really are, with hashes. It all runs on the stored message; nothing is
   looked up online.
+- **Import .eml** — drop a reported phishing sample or a gateway save into a mailbox
+  byte for byte, from the inbox or with `tinpost import`. Nothing is sent, relayed or
+  looked up.
 - **Live view of connections** — a Logs page that tails the server's own output as it
   is written, and can record the full SMTP conversation, every `C:` and `S:` line,
   tagged per connection.
@@ -256,6 +259,9 @@ tinpost serve [options]
 | `-h`, `--help` | Show the options and exit. |
 | `-v`, `--version` | Show the version and exit. |
 
+Importing samples from the command line is a second command; see
+[Importing messages](#importing-messages).
+
 Each has an environment variable equivalent: `TINPOST_HTTP_PORT`,
 `TINPOST_SMTP_PORT`, `TINPOST_HOST`, `TINPOST_DATA_DIR`, `TINPOST_MAX_SIZE`.
 
@@ -398,6 +404,49 @@ Mail composed in the UI goes through exactly the same delivery path as mail that
 arrived over SMTP, so it is stored as a genuine RFC822 message and is
 indistinguishable from received mail.
 
+## Importing messages
+
+To look at a message that did not arrive over SMTP, such as a phishing sample a user
+reported or an `.eml` saved from a gateway, put it into a mailbox as it is.
+
+In the webmail, **Import .eml** sits next to Compose on the inbox. Choose files or
+drop them on the dialog (up to 20 at a time, each up to the size limit). They land in
+the mailbox you are reading, and the results table says what happened to each file.
+The same form is also a page of its own at `/import`, and works without JavaScript.
+
+```
+tinpost import <mailbox> <file.eml...> [--data-dir <path>] [--scan] [--no-keep-date] [--mark-read]
+```
+
+- **Byte for byte.** The file is stored exactly as given: no headers are added and
+  nothing is rewritten, so **Download .eml** returns the same SHA-256 you put in.
+  Open the message and use the **Inspect** tab as for any other mail.
+- **Never relayed, never looked up.** An import is not sent anywhere, whatever the
+  upstream relay is set to, and makes no network call at all. The one exception is
+  ICAP, and only when you ask for it.
+- **Only your mailbox gets it.** The other people on the To and Cc lines are shown
+  but do not receive it, and it does not appear in anyone's Sent folder.
+- **Options.** *Keep the original Date* (on by default) shows the message's own
+  Date header, otherwise it is dated now. Only the displayed date is kept: the inbox
+  stays in the order messages were added. *Also scan attachments with ICAP* (off by
+  default, `--scan` on the command line) sends them to the scanner set up on the
+  admin page, whatever the per-domain scanning settings say; only the global ICAP
+  switch, or a message with no attachments, means no scan, and the results table
+  then gives the reason. The verdict is recorded on the Timeline and the sample is
+  kept whatever it says, even when the scanner is down. *Mark as unread* is on by
+  default (`--mark-read` stores them as read).
+- **Not every file is a message.** A file must have message headers and a blank line
+  before the body, whatever it is called. An Outlook `.msg` is refused as such (it is
+  not converted), as are empty files and files over the size limit. A refused file
+  never stops the rest of the batch, and `tinpost import` exits non-zero if any file
+  was refused.
+- **Marked as imported.** The inbox shows an *imported* badge on these messages, and
+  the Timeline records each as *Imported* with the file name, so they never look like
+  mail Tinpost received.
+
+`tinpost import` opens the data directory and starts no listener. A `tinpost serve`
+that is already running is not told, so reload its inbox to see the new messages.
+
 ## Timeline
 
 **Timeline**, beside Admin in the top bar, shows everything the instance has seen,
@@ -411,7 +460,7 @@ the like), and each connection that came and went without sending anything.
 - Pick the window: 15 minutes, 1 hour, 24 hours, 7 days, or **Custom** with a start
   and an end. Every time on the page is UTC.
 - The pills under the chart are on/off switches, one per category and colour:
-  Delivered locally, Relayed to gateway, Returned by gateway, Relay failed (the
+  Delivered locally, Imported (files put in with Import .eml), Relayed to gateway, Returned by gateway, Relay failed (the
   gateway said no or could not be reached), Refused (Tinpost itself said no — `550`,
   `552`, a scanner verdict) and Connections. Turn one off and its rows and its colour
   on the chart disappear; **All** turns every one back on. Everything that touched
