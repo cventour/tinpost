@@ -63,14 +63,24 @@ test('inspect.js stays offline: no network modules, and it says so', () => {
   assert.doesNotMatch(src, /\bimport\s*\(/);
 });
 
+/** Every module specifier a source file loads: static, multi-line, side-effect, re-export and dynamic. */
+function importSpecs(src) {
+  const re = /^\s*(?:import|export)\b[^'";]*?\bfrom\s*['"]([^'"]+)['"]|^\s*import\s*['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/gm;
+  return [...src.matchAll(re)].map((m) => m[1] ?? m[2] ?? m[3]);
+}
+
+test('the import scan sees multi-line, side-effect and dynamic imports', () => {
+  const src = "import {\n  a,\n  b,\n} from 'x1';\nimport 'x2';\nconst m = await import('x3');\nexport * from 'x4';\nimport z from \"x5\";";
+  assert.deepEqual(importSpecs(src), ['x1', 'x2', 'x3', 'x4', 'x5']);
+});
+
 test('inspect.js imports no node modules through its own relative imports', () => {
   const seen = new Set();
   const walk = (url) => {
     if (seen.has(url.href)) return;
     seen.add(url.href);
     const src = readFileSync(url, 'utf8');
-    for (const m of src.matchAll(/^(?:import|export)\b[^'"\n]*\bfrom\s+['"]([^'"]+)['"]/gm)) {
-      const spec = m[1];
+    for (const spec of importSpecs(src)) {
       if (spec.startsWith('.')) walk(new URL(spec, url));
       else if (spec !== 'node:url') assert.fail(`${url.pathname.split('/').pop()} imports ${spec}`);
     }

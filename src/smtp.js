@@ -119,9 +119,15 @@ export function createSmtpServer({ db, blobs, delivery, config, logger = console
           session.mbFromGateway = yes;
           if (yes) logger.info?.(`smtp: ${session.remoteAddress} is the upstream gateway; its mail is delivered, not relayed`);
           if (yes && values.smtp_starttls) {
-            // Recorded so the message can say whether it arrived in the clear.
-            session.mbStarttlsOn = true;
-            if (starttlsOffered(values)) allowStarttls(connectionFor(server, session));
+            // Its own guard: a failure here must never turn a real gateway into a
+            // non-gateway, whose mail would be relayed again.
+            try {
+              // Recorded so the message can say whether it arrived in the clear.
+              session.mbStarttlsOn = true;
+              if (starttlsOffered(values)) allowStarttls(connectionFor(server, session));
+            } catch (err) {
+              logger.error?.(`relay: not offering STARTTLS to the gateway: ${err.message}`);
+            }
           }
         })
         .catch(() => {

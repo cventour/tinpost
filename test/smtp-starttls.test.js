@@ -9,8 +9,7 @@ import { makeLab } from './helpers.js';
 import { Delivery } from '../src/delivery.js';
 import { makeCerts } from './tls-fixtures.js';
 import { createSmtpServer } from '../src/smtp.js';
-import { loadServerTls } from '../src/tlsinfo.js';
-import { parseTlsRecord } from '../src/tlsinfo.js';
+import { loadServerTls, parseTlsRecord } from '../src/tlsinfo.js';
 
 /**
  * Inbound STARTTLS, offered only to the gateway.
