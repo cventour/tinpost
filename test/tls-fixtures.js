@@ -142,6 +142,12 @@ export async function startTlsGateway({ cert: initialCert, key: initialKey, star
         if (!starttls || secure) return reply('502 Not available');
         if (starttlsReply) return reply(starttlsReply);
         reply('220 Ready to start TLS');
+        if (breakHandshake || stallHandshake) {
+          // Whatever the client sends from here on is the start of a TLS handshake, not
+          // commands. Its random bytes can contain a CRLF, which would be logged as a line.
+          raw.removeAllListeners('data');
+          raw.on('data', () => {});
+        }
         if (breakHandshake) {
           raw.write('this is not a TLS handshake\r\n');
           raw.end();
