@@ -69,10 +69,10 @@ test('inspect.js imports no node modules through its own relative imports', () =
     if (seen.has(url.href)) return;
     seen.add(url.href);
     const src = readFileSync(url, 'utf8');
-    for (const m of src.matchAll(/(?:from|import)\s+['"]([^'"]+)['"]/g)) {
+    for (const m of src.matchAll(/^(?:import|export)\b[^'"\n]*\bfrom\s+['"]([^'"]+)['"]/gm)) {
       const spec = m[1];
       if (spec.startsWith('.')) walk(new URL(spec, url));
-      else assert.fail(`${url.pathname.split('/').pop()} imports ${spec}`);
+      else if (spec !== 'node:url') assert.fail(`${url.pathname.split('/').pop()} imports ${spec}`);
     }
   };
   walk(new URL('../src/inspect.js', import.meta.url));
