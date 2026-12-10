@@ -1,0 +1,129 @@
+{
+ "relayedEv": [
+  {
+   "n": 1,
+   "from": "Tinpost webmail (composed here)",
+   "by": "Tinpost",
+   "with": "",
+   "time": "2026-11-26 10:00:00",
+   "delaySeconds": null,
+   "delay": null,
+   "source": "tinpost record",
+   "findings": [
+    {
+     "severity": "info",
+     "code": "webmail_origin",
+     "text": "Sent from the webmail: there is no inbound SMTP hop for this message."
+    }
+   ]
+  },
+  {
+   "n": 2,
+   "from": "Tinpost",
+   "by": "upstream relay",
+   "with": "",
+   "time": "2026-11-26 10:00:00",
+   "delaySeconds": 0,
+   "delay": "0s",
+   "source": "tinpost record",
+   "findings": [
+    {
+     "severity": "info",
+     "code": "to_upstream_relay",
+     "text": "Handed to the upstream relay: 250 ok"
+    }
+   ]
+  }
+ ],
+ "relayedFallback": [
+  {
+   "n": 1,
+   "from": "Tinpost webmail (composed here)",
+   "by": "Tinpost",
+   "with": "",
+   "time": "2026-11-26 10:00:00",
+   "delaySeconds": null,
+   "delay": null,
+   "source": "tinpost record",
+   "findings": [
+    {
+     "severity": "info",
+     "code": "webmail_origin",
+     "text": "Sent from the webmail: there is no inbound SMTP hop for this message."
+    }
+   ]
+  },
+  {
+   "n": 2,
+   "from": "Tinpost",
+   "by": "upstream relay",
+   "with": "",
+   "time": null,
+   "delaySeconds": null,
+   "delay": null,
+   "source": "tinpost record",
+   "findings": [
+    {
+     "severity": "info",
+     "code": "to_upstream_relay",
+     "text": "Handed to the upstream relay and awaiting its return."
+    }
+   ]
+  }
+ ],
+ "failed": [
+  {
+   "n": 1,
+   "from": "Tinpost webmail (composed here)",
+   "by": "Tinpost",
+   "with": "",
+   "time": "2026-11-26 10:00:00",
+   "delaySeconds": null,
+   "delay": null,
+   "source": "tinpost record",
+   "findings": [
+    {
+     "severity": "info",
+     "code": "webmail_origin",
+     "text": "Sent from the webmail: there is no inbound SMTP hop for this message."
+    }
+   ]
+  },
+  {
+   "n": 2,
+   "from": "Tinpost",
+   "by": "upstream relay",
+   "with": "",
+   "time": null,
+   "delaySeconds": null,
+   "delay": null,
+   "source": "tinpost record",
+   "findings": [
+    {
+     "severity": "info",
+     "code": "relay_failed",
+     "text": "The upstream relay could not take it; delivered unscanned. boom"
+    }
+   ]
+  }
+ ],
+ "returned": [
+  {
+   "n": 1,
+   "from": "upstream gateway 192.0.2.9",
+   "by": "Tinpost",
+   "with": "SMTP",
+   "time": "2026-11-26 10:00:00",
+   "delaySeconds": null,
+   "delay": null,
+   "source": "tinpost record",
+   "findings": [
+    {
+     "severity": "info",
+     "code": "returned_from_relay",
+     "text": "Scanned by the upstream gateway and sent back to Tinpost."
+    }
+   ]
+  }
+ ]
+}

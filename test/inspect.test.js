@@ -585,3 +585,59 @@ test('MZ followed by UTF-8 text is text, not an executable', () => {
   assert.equal(detectType(Buffer.from('MZ\x90\x00\x03\x00', 'latin1')).cat, 'pe');
   assert.equal(detectType(Buffer.from('MZ\x01')).cat, 'pe');
 });
+
+// ------------------------------------------------------- TLS facts on relay hops
+
+const TLS13 = '{"tls":true,"protocol":"TLSv1.3","cipher":"TLS_AES_256_GCM_SHA384"}';
+const PLAIN_TLS = '{"tls":false}';
+const routeCases = (relay_tls) => {
+  const base = { origin: 'webmail', received_at: '2026-11-26T10:00:00Z', ...(relay_tls === undefined ? {} : { relay_tls }) };
+  return {
+    relayedEv: run({ message: { ...base, relay_status: 'relayed' }, events: [{ via: 'webmail', at: '2026-11-26T10:00:00Z', relay: 'upstream', response: '250 ok' }] }).route,
+    relayedFallback: run({ message: { ...base, relay_status: 'relayed' }, events: [] }).route,
+    failed: run({ message: { ...base, relay_status: 'failed', relay_detail: 'boom' }, events: [] }).route,
+    returned: run({
+      message: { origin: 'smtp', received_at: '2026-11-26T10:00:00Z', relay_status: 'returned', ...(relay_tls === undefined ? {} : { relay_tls }) },
+      events: [{ via: 'gateway', at: '2026-11-26T10:00:00Z', source_ip: '192.0.2.9', relay: 'returned' }],
+    }).route,
+  };
+};
+
+test('a null relay_tls leaves the route exactly as it was before TLS was recorded', () => {
+  const before = JSON.parse(readFileSync(new URL('./fixtures/route-before-relay-tls.json', import.meta.url), 'utf8'));
+  assert.deepEqual(JSON.parse(JSON.stringify(routeCases(null))), before);
+  assert.deepEqual(JSON.parse(JSON.stringify(routeCases(undefined))), before);
+  for (const r of Object.values(routeCases(null)).flat()) assert.ok(!('tls' in r));
+});
+
+test('a relayed message shows its outbound TLS on the hop to the relay', () => {
+  const c = routeCases(TLS13);
+  assert.equal(c.relayedEv[1].with, 'ESMTP over TLSv1.3 (TLS_AES_256_GCM_SHA384)');
+  assert.deepEqual(c.relayedEv[1].tls, { protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384' });
+  assert.equal(c.relayedFallback[1].with, 'ESMTP over TLSv1.3 (TLS_AES_256_GCM_SHA384)');
+  assert.ok(!('tls' in c.relayedEv[0]), 'the webmail hop is untouched');
+});
+
+test('a relayed message sent in the clear says so', () => {
+  const c = routeCases(PLAIN_TLS);
+  assert.equal(c.relayedEv[1].with, 'ESMTP, no TLS');
+  assert.equal(c.relayedEv[1].tls, false);
+  assert.equal(c.failed[1].with, 'ESMTP, no TLS');
+});
+
+test('a returned message shows the inbound TLS on the gateway hop only', () => {
+  const c = routeCases(TLS13);
+  assert.equal(c.returned[0].with, 'ESMTP over TLSv1.3 (TLS_AES_256_GCM_SHA384)');
+  assert.deepEqual(c.returned[0].tls, { protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384' });
+  assert.equal(c.returned.length, 1);
+  assert.equal(routeCases(PLAIN_TLS).returned[0].with, 'ESMTP, no TLS');
+});
+
+test('TLS facts are plain data: odd characters are made visible, junk is ignored', () => {
+  const evil = JSON.stringify({ tls: true, protocol: 'TLS‮v1', cipher: '<b>x</b>\u0000' });
+  const r = routeCases(evil).relayedEv[1];
+  assert.ok(!/[‮\u0000]/.test(r.with));
+  assert.match(r.with, /\[U\+202E\]/);
+  assert.ok(!('tls' in routeCases('not json').relayedEv[1]));
+  assert.equal(routeCases('not json').relayedEv[1].with, '');
+});

@@ -15,6 +15,7 @@
  * The checks are heuristics meant for training. They are not a verdict.
  */
 import { domainToASCII, domainToUnicode } from 'node:url';
+import { parseTlsRecord } from './tlsinfo.js';
 
 const MAX_HEADER_BYTES = 256 * 1024;
 const MAX_HEADERS = 5000;
@@ -350,6 +351,17 @@ function buildRoute(headers, { message, events }) {
     })
     .reverse();
 
+  // The stored TLS facts belong to one hop: a relayed or failed message carries the
+  // outbound link to the gateway, a returned one the inbound link from it. null (an
+  // older message, or TLS off) adds nothing at all.
+  const tls = message ? parseTlsRecord(message.relay_tls) : null;
+  const tlsFor = (status) => (tls && message.relay_status === status ? tls : null);
+  const tlsHop = (t, base) => {
+    if (!t) return {};
+    const out = { tls: t.tls ? { protocol: vis(t.protocol, 40), cipher: vis(t.cipher, 100) } : false };
+    out.with = t.tls ? `${base} over ${out.tls.protocol} (${out.tls.cipher})` : `${base}, no TLS`;
+    return out;
+  };
   const evs = (events ?? []).slice(0, 20);
   const stamp = headers.find((h) => h.name === 'x-tinpost-relayed');
   const relayInEvents = evs.some((e) => e.relay === 'outbound' || e.relay === 'inbound' || e.relay === 'upstream');
@@ -367,6 +379,7 @@ function buildRoute(headers, { message, events }) {
       hosts: [],
       findings: [finding('info', 'tinpost_relay_stamp', 'Tinpost handed this message to the upstream relay (X-Tinpost-Relayed header).')],
     };
+    Object.assign(hop, tlsHop(tlsFor('relayed') ?? tlsFor('failed'), 'ESMTP'));
     let at = hops.length;
     if (hop.time !== null) {
       const i = hops.findIndex((h) => h.time !== null && h.time > hop.time);
@@ -397,6 +410,7 @@ function buildRoute(headers, { message, events }) {
           from: `upstream gateway${e.source_ip ? ' ' + vis(e.source_ip, 80) : ''}`,
           by: 'Tinpost',
           with: 'SMTP',
+          ...tlsHop(tlsFor('returned'), 'ESMTP'),
           time,
           ips: e.source_ip ? [String(e.source_ip)] : [],
           findings: [finding('info', 'returned_from_relay', 'Scanned by the upstream gateway and sent back to Tinpost.')],
@@ -414,6 +428,7 @@ function buildRoute(headers, { message, events }) {
         record({
           from: 'Tinpost',
           by: 'upstream relay',
+          ...tlsHop(tlsFor('relayed') ?? tlsFor('failed'), 'ESMTP'),
           time,
           findings: [
             finding(
@@ -453,6 +468,7 @@ function buildRoute(headers, { message, events }) {
     record({
       from: 'Tinpost',
       by: 'upstream relay',
+      ...tlsHop(tlsFor('failed'), 'ESMTP'),
       time: null,
       findings: [finding('info', 'relay_failed', `The upstream relay could not take it; delivered unscanned. ${vis(message.relay_detail ?? '', 300)}`.trim())],
     });
@@ -460,6 +476,7 @@ function buildRoute(headers, { message, events }) {
     record({
       from: 'Tinpost',
       by: 'upstream relay',
+      ...tlsHop(tlsFor('relayed'), 'ESMTP'),
       time: null,
       findings: [finding('info', 'to_upstream_relay', 'Handed to the upstream relay and awaiting its return.')],
     });
@@ -472,6 +489,7 @@ function buildRoute(headers, { message, events }) {
       from: h.from,
       by: h.by,
       with: h.with,
+      ...(h.tls === undefined ? {} : { tls: h.tls }),
       time: h.time === null ? null : fmtTime(h.time),
       delaySeconds: null,
       delay: null,
