@@ -15,7 +15,7 @@
  * The checks are heuristics meant for training. They are not a verdict.
  */
 import { domainToASCII, domainToUnicode } from 'node:url';
-import { parseTlsRecord } from './tlsinfo.js';
+import { parseTlsRecord } from './tlsrecord.js';
 
 const MAX_HEADER_BYTES = 256 * 1024;
 const MAX_HEADERS = 5000;
@@ -379,7 +379,7 @@ function buildRoute(headers, { message, events }) {
       hosts: [],
       findings: [finding('info', 'tinpost_relay_stamp', 'Tinpost handed this message to the upstream relay (X-Tinpost-Relayed header).')],
     };
-    Object.assign(hop, tlsHop(tlsFor('relayed') ?? tlsFor('failed'), 'ESMTP'));
+    Object.assign(hop, tlsHop(tlsFor('relayed'), 'ESMTP'));
     let at = hops.length;
     if (hop.time !== null) {
       const i = hops.findIndex((h) => h.time !== null && h.time > hop.time);
@@ -428,7 +428,7 @@ function buildRoute(headers, { message, events }) {
         record({
           from: 'Tinpost',
           by: 'upstream relay',
-          ...tlsHop(tlsFor('relayed') ?? tlsFor('failed'), 'ESMTP'),
+          ...tlsHop(tlsFor('relayed'), 'ESMTP'),
           time,
           findings: [
             finding(

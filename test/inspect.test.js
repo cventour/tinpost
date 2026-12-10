@@ -63,6 +63,22 @@ test('inspect.js stays offline: no network modules, and it says so', () => {
   assert.doesNotMatch(src, /\bimport\s*\(/);
 });
 
+test('inspect.js imports no node modules through its own relative imports', () => {
+  const seen = new Set();
+  const walk = (url) => {
+    if (seen.has(url.href)) return;
+    seen.add(url.href);
+    const src = readFileSync(url, 'utf8');
+    for (const m of src.matchAll(/(?:from|import)\s+['"]([^'"]+)['"]/g)) {
+      const spec = m[1];
+      if (spec.startsWith('.')) walk(new URL(spec, url));
+      else assert.fail(`${url.pathname.split('/').pop()} imports ${spec}`);
+    }
+  };
+  walk(new URL('../src/inspect.js', import.meta.url));
+  assert.ok([...seen].some((h) => h.endsWith('/tlsrecord.js')));
+});
+
 // ------------------------------------------------------------------------ sender
 
 test('a domain with a digit for a letter is flagged as a lookalike', () => {
@@ -640,4 +656,12 @@ test('TLS facts are plain data: odd characters are made visible, junk is ignored
   assert.match(r.with, /\[U\+202E\]/);
   assert.ok(!('tls' in routeCases('not json').relayedEv[1]));
   assert.equal(routeCases('not json').relayedEv[1].with, '');
+});
+
+test('a failed message that also has a relay event shows the TLS on one hop only', () => {
+  const r = run({
+    message: { origin: 'webmail', received_at: '2026-11-26T10:00:00Z', relay_status: 'failed', relay_detail: 'boom', relay_tls: TLS13 },
+    events: [{ via: 'webmail', at: '2026-11-26T10:00:00Z', relay: 'upstream' }],
+  }).route;
+  assert.equal(r.filter((h) => h.tls).length, 1);
 });
