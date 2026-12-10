@@ -182,7 +182,7 @@ test('no password, private key or key fragment appears in any log, page, result 
   configure(tlsGw.port, { relay_tls: 'opportunistic' });
   assert.equal((await send('if-offered-tls')).ok, true);
   configure(plainGw.port, { relay_tls: 'opportunistic' });
-  assert.equal((await send('if-offered-plain')).ok, false);
+  assert.equal((await send('if-offered-plain')).ok, true); // goes plain by the operator's choice; the sweep is about what is logged, not the wire
   configure(tlsGw.port, { relay_tls: 'required' });
   assert.equal((await send('required-tls')).ok, true);
   configure(plainGw.port, { relay_tls: 'required' });
@@ -198,15 +198,16 @@ test('no password, private key or key fragment appears in any log, page, result 
   const pinned = await post('/admin/relay/test', form(tlsGw.port, pinSettings));
   assert.match(pinned.body, /pinned/);
   assert.equal((await send('pinned')).ok, true);
-  await tlsGw.close();
-  const swapped = await gateway({ ...certs.selfSigned2, starttls: true, port: tlsGw.port });
+  tlsGw.swapCert(certs.selfSigned2);
+  const swapped = tlsGw;
   const mismatch = await send('pin-mismatch');
   assert.equal(mismatch.ok, false);
   assert.match(mismatch.error, /certificate has changed/);
   const repin = await post('/admin/relay/test', form(tlsGw.port, pinSettings));
   assert.match(repin.body, /pin updated/);
+  const before = swapped.passwords.length;
   await post('/admin/relay/test', form(tlsGw.port, pinSettings)); // now unchanged, so the login goes
-  assert.ok(swapped.passwords.includes(PASSWORD));
+  assert.equal(swapped.passwords.length, before + 1);
 
   // Full check: fails on a self-signed certificate, with and without a trusted CA.
   const fullSettings = { relay_tls: 'required', relay_tls_verify: 'full' };

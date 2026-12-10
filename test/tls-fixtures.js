@@ -91,6 +91,7 @@ export async function peerCertificateOf({ cert, key }) {
  *   auth              { user, pass }: advertise AUTH PLAIN and check it
  *   breakHandshake    answer 220 to STARTTLS, then send garbage and close
  *   stallHandshake    answer 220 to STARTTLS, then say nothing
+ *   (gw.swapCert({ cert, key }) changes the certificate for later upgrades)
  *   port              listen here instead of on a free port (to put another certificate at the same address)
  *   reject            refuse every recipient with a 550
  *   starttlsReply     answer STARTTLS with this line instead of 220 (and do not upgrade)
@@ -101,7 +102,8 @@ export async function peerCertificateOf({ cert, key }) {
  * the verb and mechanism only. `commands` is the same as plain strings. `passwords`
  * holds every password that reached AUTH, decoded.
  */
-export async function startTlsGateway({ cert, key, starttls = false, auth = null, breakHandshake = false, stallHandshake = false, port = 0, reject = false, starttlsReply = null, maxVersion = null, failSecondEhlo = false } = {}) {
+export async function startTlsGateway({ cert: initialCert, key: initialKey, starttls = false, auth = null, breakHandshake = false, stallHandshake = false, port = 0, reject = false, starttlsReply = null, maxVersion = null, failSecondEhlo = false } = {}) {
+  let { cert, key } = { cert: initialCert, key: initialKey };
   const log = [];
   const received = [];
   const passwords = [];
@@ -218,6 +220,10 @@ export async function startTlsGateway({ cert, key, starttls = false, auth = null
 
   return {
     port: server.address().port,
+    /** Present another certificate to every STARTTLS upgrade from now on, on the same listener. */
+    swapCert(next) {
+      ({ cert, key } = next);
+    },
     log,
     get commands() {
       return log.map((e) => e.line);

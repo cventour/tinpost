@@ -301,9 +301,7 @@ test('Pin mode: first test pins, second says pinned, a changed certificate says 
   assert.ok(first.includes(`SHA-256 ${f1} (pinned)`), first);
   const second = await testPage(ctx, form);
   assert.ok(second.includes(`SHA-256 ${f1} (pinned)`));
-  await ctx.gw.close();
-  const gw2 = await startTlsGateway({ ...certs.selfSigned2, starttls: true, auth: { user: 'u', pass: 'pw' }, port: ctx.gw.port });
-  t.after(() => gw2.close());
+  ctx.gw.swapCert(certs.selfSigned2);
   const f2 = await fp(certs.selfSigned2);
   const third = await testPage(ctx, form);
   assert.ok(third.includes(`SHA-256 ${f2} (pin updated: was ${f1} now ${f2})`), third);
