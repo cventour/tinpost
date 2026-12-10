@@ -6,14 +6,18 @@ import { RelayLoop } from './delivery.js';
 import { relayConfig, isFromGateway, isLocalSender } from './relay.js';
 import { domainOf } from './db.js';
 import { readAllEffective } from './settings.js';
+import { loadServerTls } from './tlsinfo.js';
 
 /**
  * The SMTP side of the lab: accepts anonymous submission on a high port and hands
  * every accepted message to the shared delivery path.
  *
- * No STARTTLS by design — lab senders are scripts and test harnesses on loopback,
- * and a certificate they would all have to trust only gets in the way. The listener
- * binds 127.0.0.1 unless explicitly told otherwise.
+ * Lab senders never see STARTTLS — they are scripts and test harnesses on loopback,
+ * and a certificate they would all have to trust only gets in the way. The one
+ * exception is the upstream gateway: when the operator turns on "Accept STARTTLS from
+ * the gateway" and names a certificate and key, the gateway's return addresses (and
+ * only those) are offered STARTTLS. The listener binds 127.0.0.1 unless explicitly
+ * told otherwise.
  *
  * AUTH is a different matter. Nothing here is protected by it and nothing ever will
  * be, but a sender that finds no AUTH advertised may simply hang up rather than
@@ -46,6 +50,35 @@ export function createSmtpServer({ db, blobs, delivery, config, logger = console
   // is transcribed in full or not at all, never half of one.
   const transcript = { on: protocolLoggingOn(db) };
 
+  // What the listener last had loaded for inbound STARTTLS, so a changed certificate
+  // is applied once and an unusable one is reported once rather than per connection.
+  const starttls = { identity: null, offerable: false };
+
+  /**
+   * Whether STARTTLS can be offered to the gateway right now. The certificate and key
+   * are read here, at connection time (the loader caches by file stamp), and handed
+   * to the listener only when they have changed.
+   */
+  const starttlsOffered = (values) => {
+    if (!values.smtp_starttls) return false;
+    const loaded = loadServerTls(values.smtp_tls_cert, values.smtp_tls_key);
+    if (loaded !== starttls.identity) {
+      starttls.identity = loaded;
+      starttls.offerable = false;
+      if (loaded.ok) {
+        try {
+          server.updateSecureContext({ key: loaded.key, cert: loaded.cert });
+          starttls.offerable = true;
+        } catch (err) {
+          logger.info?.(`relay: not offering STARTTLS to the gateway: the certificate could not be applied (${err.message})`);
+        }
+      } else {
+        logger.info?.(`relay: not offering STARTTLS to the gateway: ${loaded.reason}`);
+      }
+    }
+    return starttls.offerable;
+  };
+
   const server = new SMTPServer({
     // Never required, only offered. Every mechanism the library implements is listed,
     // because the whole point is to meet a client wherever it happens to be.
@@ -68,7 +101,8 @@ export function createSmtpServer({ db, blobs, delivery, config, logger = console
       // smtp-server reads name, banner, size, maxClients and socketTimeout from this
       // object on every connection, so applying the admin's settings here makes them
       // take effect immediately rather than at the next restart.
-      applyLimits(server, limits());
+      const values = limits();
+      applyLimits(server, values);
       transcript.on = protocolLoggingOn(db);
 
       // A connection is worth a line of its own. "Did the sender reach me at all?"
@@ -84,6 +118,11 @@ export function createSmtpServer({ db, blobs, delivery, config, logger = console
         .then((yes) => {
           session.mbFromGateway = yes;
           if (yes) logger.info?.(`smtp: ${session.remoteAddress} is the upstream gateway; its mail is delivered, not relayed`);
+          if (yes && values.smtp_starttls) {
+            // Recorded so the message can say whether it arrived in the clear.
+            session.mbStarttlsOn = true;
+            if (starttlsOffered(values)) allowStarttls(connectionFor(server, session));
+          }
         })
         .catch(() => {
           session.mbFromGateway = false;
@@ -203,6 +242,7 @@ export function createSmtpServer({ db, blobs, delivery, config, logger = console
             origin: 'smtp',
             fromGateway: !!session.mbFromGateway,
             sourceIp: session.remoteAddress,
+            tls: tlsFacts(session),
           });
           logger.info?.(
             `smtp: accepted #${summary.id} from ${summary.from} -> ${summary.addresses.join(', ')}`,
@@ -333,6 +373,22 @@ function protocolLogger(logger, transcript) {
 }
 
 /**
+ * Make STARTTLS available on this one connection. smtp-server decides both whether to
+ * advertise STARTTLS and whether to accept the command by asking the connection's
+ * `_isSupported`, and STARTTLS stays in the server-wide disabled list for everyone
+ * else, so the answer is changed on this instance alone. Nothing here touches the
+ * prototype or the shared list. With no connection to change, STARTTLS is not offered.
+ */
+function allowStarttls(connection) {
+  if (!connection || typeof connection._isSupported !== 'function') return;
+  const original = connection._isSupported;
+  connection._isSupported = function (command) {
+    if (String(command || '').trim().toUpperCase() === 'STARTTLS') return typeof this.handler_STARTTLS === 'function';
+    return original.call(this, command);
+  };
+}
+
+/**
  * The session object the handlers receive carries no reference back to its
  * connection, so it is matched by id against the set the server keeps. `send` and
  * `close` are the connection's own public methods for exactly this.
@@ -342,6 +398,17 @@ function connectionFor(server, session) {
     if (connection.id === session.id) return connection;
   }
   return null;
+}
+
+/**
+ * How a gateway connection arrived, for the message it carries. Nothing is recorded
+ * unless the operator turned inbound STARTTLS on, and then only for the gateway.
+ */
+function tlsFacts(session) {
+  if (!session.mbFromGateway || !session.mbStarttlsOn) return undefined;
+  const info = session.secure ? session.tlsOptions : null;
+  if (!info) return { used: false };
+  return { used: true, protocol: info.version, cipher: info.standardName || info.name };
 }
 
 function applyLimits(server, values) {
