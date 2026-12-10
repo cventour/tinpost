@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import net from 'node:net';
 import tls from 'node:tls';
 
 /**
@@ -78,4 +79,152 @@ export async function peerCertificateOf({ cert, key }) {
   } finally {
     await new Promise((r) => server.close(r));
   }
+}
+
+/**
+ * A stand-in gateway for the relay client's TLS tests: a small SMTP server on a raw
+ * socket, so the test sees every command exactly as it arrived and whether it came
+ * inside TLS. (smtp-server hides both.)
+ *
+ *   cert, key         what it presents after STARTTLS (needed when starttls is true)
+ *   starttls          advertise STARTTLS and upgrade when asked
+ *   auth              { user, pass }: advertise AUTH PLAIN and check it
+ *   breakHandshake    answer 220 to STARTTLS, then send garbage and close
+ *   stallHandshake    answer 220 to STARTTLS, then say nothing
+ *   noTlsAdvert       accept STARTTLS but do not advertise it (for odd-gateway cases)
+ *
+ * `log` is every command line in order, `{ line, secure }`; AUTH lines are logged as
+ * the verb and mechanism only. `commands` is the same as plain strings. `passwords`
+ * holds every password that reached AUTH, decoded.
+ */
+export async function startTlsGateway({ cert, key, starttls = false, auth = null, breakHandshake = false, stallHandshake = false } = {}) {
+  const log = [];
+  const received = [];
+  const passwords = [];
+  const sockets = new Set();
+  let upgraded = 0;
+  let protocol;
+  let cipher;
+
+  const server = net.createServer((raw) => {
+    sockets.add(raw);
+    raw.on('close', () => sockets.delete(raw));
+    raw.on('error', () => {});
+    let socket = raw;
+    let secure = false;
+    let buf = '';
+    let data = null; // chunks while in DATA
+    let msg = { from: '', to: [] };
+
+    const reply = (text) => socket.write(`${text}\r\n`);
+
+    const handleLine = (line) => {
+      const verb = line.split(' ')[0].toUpperCase();
+      log.push({ line: verb === 'AUTH' ? line.split(' ').slice(0, 2).join(' ') : line, secure });
+      if (verb === 'EHLO' || verb === 'HELO') {
+        const lines = ['stub'];
+        if (starttls && !secure) lines.push('STARTTLS');
+        if (auth) lines.push('AUTH PLAIN');
+        lines.push('8BITMIME');
+        lines.forEach((l, i) => reply(`250${i === lines.length - 1 ? ' ' : '-'}${l}`));
+      } else if (verb === 'STARTTLS') {
+        if (!starttls || secure) return reply('502 Not available');
+        reply('220 Ready to start TLS');
+        if (breakHandshake) {
+          raw.write('this is not a TLS handshake\r\n');
+          raw.end();
+          return;
+        }
+        if (stallHandshake) return;
+        raw.removeAllListeners('data');
+        const tlsSocket = new tls.TLSSocket(raw, { isServer: true, cert, key });
+        tlsSocket.on('error', () => {});
+        tlsSocket.on('secure', () => {
+          upgraded += 1;
+          protocol = tlsSocket.getProtocol();
+          cipher = tlsSocket.getCipher()?.name;
+        });
+        socket = tlsSocket;
+        secure = true;
+        buf = '';
+        tlsSocket.on('data', onData);
+      } else if (verb === 'AUTH') {
+        const parts = line.split(' ');
+        const [, user, pass] = Buffer.from(parts[2] ?? '', 'base64').toString().split('\0');
+        passwords.push(pass);
+        if (user === auth?.user && pass === auth?.pass) reply('235 2.7.0 Authentication successful');
+        else reply('535 5.7.8 Authentication credentials invalid');
+      } else if (verb === 'MAIL') {
+        msg = { from: (line.match(/<([^>]*)>/) ?? [])[1] ?? '', to: [] };
+        reply('250 OK');
+      } else if (verb === 'RCPT') {
+        msg.to.push((line.match(/<([^>]*)>/) ?? [])[1] ?? '');
+        reply('250 OK');
+      } else if (verb === 'DATA') {
+        data = [];
+        reply('354 End data with <CR><LF>.<CR><LF>');
+      } else if (verb === 'QUIT') {
+        reply('221 Bye');
+        socket.end();
+      } else {
+        reply('250 OK');
+      }
+    };
+
+    function onData(chunk) {
+      if (data) {
+        data.push(chunk);
+        const all = Buffer.concat(data);
+        const end = all.indexOf('\r\n.\r\n');
+        if (end === -1) return;
+        received.push({ ...msg, raw: all.subarray(0, end + 2), secure });
+        data = null;
+        reply('250 2.0.0 Queued');
+        const rest = all.subarray(end + 5).toString('latin1');
+        if (rest) onData(Buffer.from(rest, 'latin1'));
+        return;
+      }
+      buf += chunk.toString('latin1');
+      let i;
+      while (!data && (i = buf.indexOf('\r\n')) !== -1) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 2);
+        handleLine(line);
+        if (socket !== raw && !secure) break;
+      }
+      // Anything left over belongs to the DATA state the loop just entered.
+      if (data && buf) {
+        const rest = Buffer.from(buf, 'latin1');
+        buf = '';
+        onData(rest);
+      }
+    }
+
+    raw.on('data', onData);
+    reply('220 stub ESMTP');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  return {
+    port: server.address().port,
+    log,
+    get commands() {
+      return log.map((e) => e.line);
+    },
+    received,
+    passwords,
+    get upgraded() {
+      return upgraded;
+    },
+    get protocol() {
+      return protocol;
+    },
+    get cipher() {
+      return cipher;
+    },
+    async close() {
+      for (const s of sockets) s.destroy();
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
 }
