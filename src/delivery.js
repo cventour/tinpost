@@ -14,6 +14,7 @@ import {
   hasBeenRelayed,
   withRelayFootnote,
 } from './relay.js';
+import { tlsRecord, cleanText } from './tlsinfo.js';
 
 /**
  * The single write path for every message in the system.
@@ -53,18 +54,22 @@ export class Delivery extends EventEmitter {
    * which is delivered and never relayed again.
    *
    * @param {{ rawHash: string, size: number, envelopeRecipients?: string[], envelopeFrom?: string|null,
-   *           origin?: string, fromGateway?: boolean, sourceIp?: string|null }} input
+   *           origin?: string, fromGateway?: boolean, sourceIp?: string|null,
+   *           tls?: { used: boolean, protocol?: string, cipher?: string }|null }} input
+   *
+   * `tls` is how the gateway's connection arrived, for mail it sent back. Null or
+   * absent means nothing is recorded or logged about it.
    */
-  async deliverStored({ rawHash, size, envelopeRecipients = [], envelopeFrom = null, origin = 'smtp', fromGateway = false, sourceIp = null }) {
+  async deliverStored({ rawHash, size, envelopeRecipients = [], envelopeFrom = null, origin = 'smtp', fromGateway = false, sourceIp = null, tls = null }) {
     const raw = await this.#blobs.read(rawHash);
-    return this.#persist({ raw, rawHash, size, envelopeRecipients, envelopeFrom, origin, fromGateway, sourceIp });
+    return this.#persist({ raw, rawHash, size, envelopeRecipients, envelopeFrom, origin, fromGateway, sourceIp, tls });
   }
 
   /** Store a raw buffer we already hold (tests, imports). */
-  async deliverRaw(raw, { envelopeRecipients = [], envelopeFrom = null, origin = 'smtp', fromGateway = false, sourceIp = null } = {}) {
+  async deliverRaw(raw, { envelopeRecipients = [], envelopeFrom = null, origin = 'smtp', fromGateway = false, sourceIp = null, tls = null } = {}) {
     const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
     const { hash, size } = await this.#blobs.put(Readable.from([buf]), { maxSize: this.#maxSize });
-    return this.#persist({ raw: buf, rawHash: hash, size, envelopeRecipients, envelopeFrom, origin, fromGateway, sourceIp });
+    return this.#persist({ raw: buf, rawHash: hash, size, envelopeRecipients, envelopeFrom, origin, fromGateway, sourceIp, tls });
   }
 
   /**
@@ -211,7 +216,7 @@ export class Delivery extends EventEmitter {
     }
   }
 
-  async #persist({ raw, rawHash, size, envelopeRecipients, envelopeFrom = null, origin, fromGateway = false, sourceIp = null }) {
+  async #persist({ raw, rawHash, size, envelopeRecipients, envelopeFrom = null, origin, fromGateway = false, sourceIp = null, tls = null }) {
     const parsed = await parseMessage(raw);
 
     // Envelope recipients (RCPT TO) are authoritative for where mail lands — that is
@@ -230,7 +235,7 @@ export class Delivery extends EventEmitter {
     if (relay.enabled && fromGateway) {
       const envelope = new Set(envelopeRecipients.map(normaliseAddress).filter(Boolean));
       if (envelope.size) for (const r of recipients) r.delivered = envelope.has(r.address);
-      this.#logger.info?.(`relay: ${relay.host} returned a message from ${from || 'unknown'} for ${[...envelope].join(', ')}`);
+      this.#logger.info?.(`relay: ${relay.host} returned a message from ${from || 'unknown'} for ${[...envelope].join(', ')}${tlsPhrase(tls)}`);
       return this.#store({
         parsed,
         rawHash,
@@ -239,6 +244,7 @@ export class Delivery extends EventEmitter {
         origin,
         senderCopy: false,
         relayStatus: 'returned',
+        relayTls: tlsRecord(tls),
         relayDetail: `Returned by the upstream gateway after scanning`,
         event: { sourceIp, via: 'gateway', relay: 'returned', response: 'Scanned and returned by the gateway' },
       });
@@ -284,6 +290,11 @@ export class Delivery extends EventEmitter {
     }
 
     const where = relayAddress(relay);
+    // With STARTTLS off, a login sends the password across the network as it is.
+    if (relay.auth && relay.tls === 'off') {
+      const line = `relay: warning: logging in to ${where} without TLS; the password crosses the network in the clear`;
+      (this.#logger.warn ?? this.#logger.info)?.call(this.#logger, line);
+    }
     const result = await relayMessage(relay, { from, to: route.relay, raw });
     const accepted = new Set(result.accepted.map(normaliseAddress));
 
@@ -291,7 +302,10 @@ export class Delivery extends EventEmitter {
       // Listed on the sender's copy, but not delivered: their copy is the one the
       // gateway sends back.
       for (const r of recipients) if (accepted.has(r.address)) r.delivered = false;
-      this.#logger.info?.(`relay: sent a message from ${from} to ${where} for ${route.relay.join(', ')} (${result.response})`);
+      if (result.tls?.offered === false) {
+        this.#logger.info?.(`relay: gateway ${where} did not offer STARTTLS; sent in the clear`);
+      }
+      this.#logger.info?.(`relay: sent a message from ${from} to ${where} for ${route.relay.join(', ')}${tlsPhrase(result.tls)} (${result.response})`);
       return this.#store({
         parsed,
         rawHash,
@@ -299,6 +313,7 @@ export class Delivery extends EventEmitter {
         recipients,
         origin,
         relayStatus: 'relayed',
+        relayTls: tlsRecord(result.tls),
         relayDetail: `Handed to ${where} for ${route.relay.join(', ')}: ${result.response}`,
         event: { sourceIp, via, relay: direction, response: result.response },
       });
@@ -327,7 +342,7 @@ export class Delivery extends EventEmitter {
     });
   }
 
-  async #store({ parsed, rawHash, size, recipients, origin, senderCopy = true, relayStatus = null, relayDetail = null, event = {}, dateUtc = null, markSeenFor = null }) {
+  async #store({ parsed, rawHash, size, recipients, origin, senderCopy = true, relayStatus = null, relayDetail = null, relayTls = null, event = {}, dateUtc = null, markSeenFor = null }) {
     let htmlHash = null;
     if (parsed.html) {
       const r = await this.#blobs.put(Readable.from([Buffer.from(parsed.html, 'utf8')]));
@@ -369,6 +384,7 @@ export class Delivery extends EventEmitter {
         senderCopy,
         relayStatus,
         relayDetail,
+        relayTls,
       },
       recipients,
       storedAttachments,
@@ -419,6 +435,13 @@ export class ImportRejected extends Error {
     super(message);
     this.name = 'ImportRejected';
   }
+}
+
+/** The log-line wording for how a connection travelled; nothing at all when it is not known. */
+function tlsPhrase(tls) {
+  if (!tls) return '';
+  if (!tls.used) return ' in the clear';
+  return ` over ${cleanText(tls.protocol)} (${cleanText(tls.cipher)})`;
 }
 
 /** Refused because the message has already been through a Tinpost relay once. */
