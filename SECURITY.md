@@ -51,7 +51,8 @@ It follows that:
   the relay password and every relayed message cross the network unencrypted, so keep
   the gateway on the lab network. **Admin ▸ Upstream relay** can encrypt that one link
   and check the gateway's certificate; the admin page warns while login is on and
-  STARTTLS is off. Lab senders still talk plain SMTP on loopback, and the web and ICAP
+  STARTTLS is off or If offered (which sends in the clear when the gateway offers no
+  STARTTLS; only Required never does). Lab senders still talk plain SMTP on loopback, and the web and ICAP
   connections are not encrypted either way.
 
 Within that model, the *reader* is protected from the *mail* — HTML bodies render in a

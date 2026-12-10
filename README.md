@@ -309,9 +309,11 @@ side. Versioning follows [semantic versioning](VERSIONING.md).
 ## Sending mail to it
 
 Point any client or library at `127.0.0.1:2525`. There is no TLS, because lab senders
-are scripts on loopback. (The one exception is the security gateway, which can be
-offered `STARTTLS` if you turn it on — see [Upstream relay](#upstream-relay).) `AUTH` is offered and accepts any credential at all, but is
-never required — see [Authentication](#authentication).
+are scripts on loopback.
+
+The one exception is the security gateway, which can be offered `STARTTLS` if you turn
+it on; see [Upstream relay](#upstream-relay). `AUTH` is offered and accepts any
+credential at all, but is never required; see [Authentication](#authentication).
 
 Node:
 
@@ -761,11 +763,11 @@ gateway to TLS:
 | Choice | What happens |
 |---|---|
 | **Off** | Plain SMTP, as in every earlier release. |
-| **If offered** | Tinpost uses STARTTLS when the gateway offers it, and sends in the clear when it does not. The relay log says which. If login is on and the gateway offers no STARTTLS, the password is not sent and the message is not handed to the gateway. |
-| **Required** | Tinpost sends nothing unless the connection is upgraded to TLS. |
+| **If offered** | Tinpost uses STARTTLS when the gateway offers it, and sends in the clear when it does not. With login on, the password then crosses the network unencrypted, and the Relay log says so on every such send. Once the gateway does offer STARTTLS, a failed upgrade or certificate check fails the message and is never retried in the clear. The page warns while login is on in this mode. |
+| **Required** | Tinpost sends nothing unless the connection is upgraded to TLS. This is the setting that never sends in the clear. |
 
 **Check the gateway's certificate** decides how much Tinpost trusts what the gateway
-presents (it only applies when STARTTLS is not Off):
+presents (it only applies when STARTTLS is actually used, so a plain connection under **If offered** is not checked):
 
 | Choice | What happens |
 |---|---|
@@ -800,10 +802,12 @@ when you save, and Tinpost does not offer STARTTLS.
   not send the password on that run. After a failed Full check it still shows the
   certificate's fingerprint, labelled **not verified**, so you can see what the gateway
   presented. It sends no mail.
-- A **warning** appears on the page, and once in the log when you save, if login is on
-  and STARTTLS is off, because the password then crosses the network in the clear.
-- The **Relay** channel on the Logs page ends each relayed line with the TLS version
-  and cipher, or says the message went in the clear.
+- A **warning** appears on the page if login is on and STARTTLS is off, or is If offered
+  (where the password goes unencrypted whenever the gateway does not offer STARTTLS). With
+  STARTTLS off it is also written to the log once when you save, and again on each send.
+- The **Relay** channel on the Logs page: relayed and returned lines say which TLS
+  version and cipher carried them, or that they went in the clear (nothing is added
+  while STARTTLS is Off).
 - On the **Inspect** tab, the Route table shows TLS on the relay hops.
 - The relay password and the key file's contents are never written to the page, the
   logs or the Timeline.
@@ -867,7 +871,7 @@ of scope for a vulnerability report, and how to send one privately.
 
 ```bash
 npm install
-npm test          # 297 tests, no network access required
+npm test          # the full suite, no network access required
 npm start         # runs the server from source
 ```
 
