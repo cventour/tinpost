@@ -93,7 +93,8 @@ Every option the library accepts, grouped by what it is for.
 name: 'tinpost',
 banner: 'Tinpost lab mail server',
 authOptional: true,
-disabledCommands: ['AUTH', 'STARTTLS'],   // anonymous submission, by design
+disabledCommands: ['AUTH', 'STARTTLS'],   // anonymous submission, by design (STARTTLS is enabled
+                                           // for the gateway's connection only, when configured)
 size: config.maxSize,                      // 25 MB default
 disableReverseLookup: true,                // lab senders rarely have rDNS
 logger: false,
@@ -152,8 +153,10 @@ to expose, and it changes what a participant sees in the headers.
 - **`hideSize: true`** — it removes the `MAIL FROM SIZE=` check, which is the one
   limit the library enforces for us. It would make things worse.
 - **`maxAllowedUnauthenticatedCommands`** — inert while `authOptional` is set.
-- **`allowInsecureAuth`, `authMethods`, TLS options** — Tinpost disables AUTH and
-  STARTTLS on purpose. Adding authentication is a product decision, not a setting.
+- **`allowInsecureAuth`, `authMethods`, TLS options** — lab senders get no STARTTLS on
+  purpose. Tinpost offers it only to the security gateway, per connection, and only
+  when **Admin ▸ Upstream relay** has it switched on with a certificate and key. Adding
+  authentication is a product decision, not a setting.
 - **`useProxy` / `useXClient` / `useXForward`** — only meaningful behind a real proxy,
   and each one lets a client assert its own address. Not for a loopback lab tool.
 - **`lenientAddressParsing`** — accepting malformed addresses makes a lab less
