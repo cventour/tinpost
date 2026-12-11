@@ -309,8 +309,11 @@ side. Versioning follows [semantic versioning](VERSIONING.md).
 ## Sending mail to it
 
 Point any client or library at `127.0.0.1:2525`. There is no TLS, because lab senders
-are scripts on loopback. `AUTH` is offered and accepts any credential at all, but is
-never required — see [Authentication](#authentication).
+are scripts on loopback.
+
+The one exception is the security gateway, which can be offered `STARTTLS` if you turn
+it on; see [Upstream relay](#upstream-relay). `AUTH` is offered and accepts any
+credential at all, but is never required; see [Authentication](#authentication).
 
 Node:
 
@@ -547,9 +550,11 @@ authenticates as one identity and then puts something else in `MAIL FROM`.
 Turn the offer off under **SMTP ▸ Authentication** on the admin page if you want to
 test how a client behaves against a server that refuses it.
 
-`STARTTLS` is still not offered. A lab sender would need a certificate it could
+`STARTTLS` is not offered to lab senders. They would need a certificate they could
 trust, and issuing one for a `.lab` name is a great deal of ceremony for a server
-whose whole point is that nothing about it is secret.
+whose whole point is that nothing about it is secret. The only connection that can
+be offered `STARTTLS` is the security gateway's, and only if you turn that on under
+**Admin ▸ Upstream relay** (see [Encryption](#encryption-to-and-from-the-gateway)).
 
 ## Keeping it running
 
@@ -706,8 +711,9 @@ in both directions.
 **Admin ▸ Upstream relay** hands mail crossing into or out of your local domains to
 another SMTP server — in practice a security gateway such as OPSWAT MetaDefender Email
 Security — which scans it and sends it back to Tinpost's SMTP port for delivery. Give it the gateway's host and port,
-optionally a username and password, and the list of **local domains**. It speaks plain
-SMTP; there is no TLS.
+optionally a username and password, and the list of **local domains**. Unless you turn
+on encryption (see [Encryption](#encryption-to-and-from-the-gateway) below), it speaks
+plain SMTP to the gateway, with no TLS, and only that link is ever encrypted.
 
 How each message is routed:
 
@@ -744,6 +750,67 @@ Anything that sends straight to Tinpost's SMTP port from a domain that is not lo
 into a local one goes through the gateway as well. A product whose notifications come
 from a local address — `mdcore@ops.lab` writing to `admin@ops.lab` — is internal mail
 and is delivered directly.
+
+## Encryption to and from the gateway
+
+By default the link to the gateway is plain SMTP, exactly as before, and nothing here
+changes until you turn it on. The **Encryption** section of **Admin ▸ Upstream relay**
+has three settings.
+
+**STARTTLS to the gateway** decides whether Tinpost upgrades its connection to the
+gateway to TLS:
+
+| Choice | What happens |
+|---|---|
+| **Off** | Plain SMTP, as in every earlier release. |
+| **If offered** | Tinpost uses STARTTLS when the gateway offers it, and sends in the clear when it does not. With login on, the password then crosses the network unencrypted, and the Relay log says so on every such send. Once the gateway does offer STARTTLS, a failed upgrade or certificate check fails the message and is never retried in the clear. The page warns while login is on in this mode. |
+| **Required** | Tinpost sends nothing unless the connection is upgraded to TLS. This is the setting that never sends in the clear. |
+
+**Check the gateway's certificate** decides how much Tinpost trusts what the gateway
+presents (it only applies when STARTTLS is actually used, so a plain connection under **If offered** is not checked):
+
+| Choice | What happens |
+|---|---|
+| **Off** | Any certificate is accepted. The connection is encrypted, but Tinpost does not know who it is talking to. |
+| **Pin fingerprint** | Press **Test connection** once and Tinpost remembers the certificate the gateway showed. Later sends go ahead only if the gateway presents that same certificate. A changed certificate is refused before any login or mail, and the error shows both fingerprints. If the change is expected, press **Test connection** again to pin the new one. With no pin yet, sends are refused until you press it once. Changing the gateway host or port means the pin no longer applies, so pin again. |
+| **Full check** | The certificate must be valid, unexpired, issued by a CA Tinpost trusts (the usual public CAs, plus any you add as described below), and made for the gateway's host name or address. A self-signed gateway certificate fails this check by design. |
+
+For a gateway whose certificate comes from a private CA, start Tinpost with the CA's
+certificate file in the `NODE_EXTRA_CA_CERTS` environment variable, then use Full check:
+
+```
+NODE_EXTRA_CA_CERTS=/etc/lab/lab-ca.pem npm start
+```
+
+Tinpost reads it once at startup, so restart after you set or change it.
+
+**Accept STARTTLS from the gateway** goes the other way: Tinpost offers STARTTLS to
+the gateway's return addresses (the ones under **Gateway return addresses**) and to
+nobody else. Lab senders on loopback still talk plain SMTP, and a sender that asks for
+STARTTLS is refused. Give it the paths of a certificate file and a key file. Both
+paths must be absolute. Tinpost reads the files each time a gateway connects, so a
+renewed certificate takes effect on the next connection and needs no restart. When
+the files cannot be read, or the key does not match the certificate, the page says so
+when you save, and Tinpost does not offer STARTTLS.
+
+**What you will see:**
+
+- **Test connection** shows the protocol and cipher, the certificate's subject, issuer
+  and expiry, its SHA-256 fingerprint, and whether login was sent inside TLS, sent in
+  the clear, or not used. In pin mode it also says whether the certificate was pinned,
+  unchanged or updated. When a certificate changed, Tinpost pins the new one and does
+  not send the password on that run. After a failed Full check it still shows the
+  certificate's fingerprint, labelled **not verified**, so you can see what the gateway
+  presented. It sends no mail.
+- A **warning** appears on the page if login is on and STARTTLS is off, or is If offered
+  (where the password goes unencrypted whenever the gateway does not offer STARTTLS). With
+  STARTTLS off it is also written to the log once when you save, and again on each send.
+- The **Relay** channel on the Logs page: relayed and returned lines say which TLS
+  version and cipher carried them, or that they went in the clear (nothing is added
+  while STARTTLS is Off).
+- On the **Inspect** tab, the Route table shows TLS on the relay hops.
+- The relay password and the key file's contents are never written to the page, the
+  logs or the Timeline.
 
 ## Where the data goes
 
@@ -791,8 +858,10 @@ Within that model, the reader is protected from the mail:
   is stripped of line breaks and quotes, so a hostile message cannot forge a
   protocol header
 - The upstream relay password is stored in the Tinpost database as typed and is
-  never shown on the page again. The relay uses plain SMTP, so it and every relayed
-  message cross the network unencrypted — keep the gateway on the lab network
+  never shown on the page again. Unless you turn on STARTTLS under **Admin ▸ Upstream
+  relay**, the relay uses plain SMTP, so the password and every relayed message cross
+  the network unencrypted — keep the gateway on the lab network, and turn on STARTTLS
+  if the password should not cross it in the clear
 
 Do not put real credentials or real personal data into it, and do not expose it to an
 untrusted network. [SECURITY.md](SECURITY.md) covers intended use, what is in and out
@@ -802,7 +871,7 @@ of scope for a vulnerability report, and how to send one privately.
 
 ```bash
 npm install
-npm test          # 297 tests, no network access required
+npm test          # the full suite, no network access required
 npm start         # runs the server from source
 ```
 

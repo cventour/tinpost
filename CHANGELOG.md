@@ -4,6 +4,22 @@ Every release, in plain language. Newest first.
 
 ---
 
+## v0.10.0 — 10 December 2026
+
+- New: **TLS to the gateway.** Admin ▸ Upstream relay has a new Encryption
+  section. STARTTLS to the gateway can be Off (as before), If offered, or Required.
+  You can check the gateway's certificate by pinning the one it showed at the last
+  Test connection, or with a full check against a CA you trust. A gateway that
+  requires TLS can now be tested. With Required, the relay password and every
+  message go only over TLS. With If offered, Tinpost uses TLS when the gateway
+  offers it and otherwise sends plain, which is noted in the Relay log. Tinpost can
+  also offer STARTTLS to the gateway's return addresses only, using a certificate
+  and key you name; lab senders on loopback still talk plain SMTP. Test connection
+  shows the protocol, cipher, certificate and fingerprint and sends no mail. Each
+  relayed message's TLS version and cipher appear in the Relay log and in the
+  Inspect tab's Route table. If the password could cross the network in the clear,
+  the page warns you. Nothing changes until you turn it on.
+
 ## v0.9.0 — 7 December 2026
 
 - New: **Import .eml.** An Import button sits next to Compose, and

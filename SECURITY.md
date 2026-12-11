@@ -47,8 +47,13 @@ It follows that:
 - **`AUTH` proves nothing.** Tinpost advertises it and accepts any username, password
   or token, so that clients which refuse to talk to a server without it can connect.
   It is not authentication in any meaningful sense.
-- **The upstream relay speaks plain SMTP**, with no TLS. The relay password and every
-  relayed message cross the network unencrypted. Keep the gateway on the lab network.
+- **The upstream relay speaks plain SMTP unless you turn on STARTTLS.** Out of the box
+  the relay password and every relayed message cross the network unencrypted, so keep
+  the gateway on the lab network. **Admin ▸ Upstream relay** can encrypt that one link
+  and check the gateway's certificate; the admin page warns while login is on and
+  STARTTLS is off or If offered (which sends in the clear when the gateway offers no
+  STARTTLS; only Required never does). Lab senders still talk plain SMTP on loopback, and the web and ICAP
+  connections are not encrypted either way.
 
 Within that model, the *reader* is protected from the *mail* — HTML bodies render in a
 sandboxed frame with no scripts and a CSP that denies every network source, attachments

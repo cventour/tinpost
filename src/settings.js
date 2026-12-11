@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { normaliseAddress } from './db.js';
 
 /**
@@ -196,7 +197,7 @@ export const RELAY_SETTINGS = {
   },
   relay_port: {
     label: 'Upstream port',
-    hint: 'Plain SMTP, with no TLS. Port 25 is the usual one for server-to-server mail.',
+    hint: 'Port 25 is the usual one for server-to-server mail, with or without STARTTLS; use the port the gateway listens on.',
     type: 'port',
     default: 25,
     min: 1,
@@ -231,6 +232,50 @@ export const RELAY_SETTINGS = {
     default: 30,
     min: 1,
     max: 300,
+  },
+  relay_tls: {
+    label: 'STARTTLS to the gateway',
+    hint: 'Off sends plain SMTP, exactly as before. If offered upgrades when the gateway advertises STARTTLS, and sends plain when it does not (the Relay log says which). Required refuses to hand mail over in the clear: if the gateway does not offer STARTTLS, or the handshake fails, the message is delivered here unscanned with the error in its footnote.',
+    type: 'choice',
+    choices: [
+      ['off', 'Off'],
+      ['opportunistic', 'If offered'],
+      ['required', 'Required'],
+    ],
+    default: 'off',
+  },
+  relay_tls_verify: {
+    label: "Check the gateway's certificate",
+    hint: 'Only used when STARTTLS to the gateway is not Off. Off accepts a self-signed lab certificate. Pin fingerprint trusts only the certificate seen at the last Test connection. Full check needs a certificate signed by a CA this machine trusts and a name that matches the upstream server address.',
+    type: 'choice',
+    choices: [
+      ['off', 'Off'],
+      ['pin', 'Pin fingerprint'],
+      ['full', 'Full check'],
+    ],
+    default: 'off',
+  },
+  smtp_starttls: {
+    label: 'Accept STARTTLS from the gateway',
+    hint: 'Offer STARTTLS on the SMTP port to the gateway return addresses only, using the certificate and key files named below. Lab senders on loopback still talk plain SMTP.',
+    type: 'bool',
+    default: 0,
+  },
+  smtp_tls_cert: {
+    label: 'Certificate file',
+    hint: 'Absolute path to a PEM certificate (with its chain, if any). Read when a gateway connects, so a renewed file takes effect without a restart.',
+    type: 'path',
+    example: '/etc/tinpost/gateway.crt',
+    default: '',
+    maxLength: 4096,
+  },
+  smtp_tls_key: {
+    label: 'Private key file',
+    hint: 'Absolute path to the matching PEM private key. Tinpost only reads it, and never shows what is in it.',
+    type: 'path',
+    example: '/etc/tinpost/gateway.key',
+    default: '',
+    maxLength: 4096,
   },
   relay_local_domains: {
     label: 'Local domains',
@@ -390,6 +435,18 @@ export function validateSetting(key, input) {
       };
     }
     return { ok: true, value: String(n) };
+  }
+
+  if (spec.type === 'path') {
+    if (raw === '') return { ok: true, value: '' };
+    if (raw.length > spec.maxLength) return { ok: false, error: `${spec.label} is too long.` };
+    if (/[\x00-\x1f\x7f]/.test(raw)) {
+      return { ok: false, error: `${spec.label} cannot contain line breaks or control characters.` };
+    }
+    if (!path.isAbsolute(raw)) {
+      return { ok: false, error: `${spec.label} must be an absolute path, such as ${spec.example}.` };
+    }
+    return { ok: true, value: path.normalize(raw) };
   }
 
   if (spec.type === 'hostname') {

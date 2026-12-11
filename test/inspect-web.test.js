@@ -609,3 +609,57 @@ test('a non-imported message has no import note, and other notes stay at the top
   assert.equal(json.routeNote, null);
   assert.ok(json.notes.some((n) => /^Route: /.test(n)));
 });
+
+// ------------------------------------------------------- TLS facts in the route
+
+async function relayedMessage(t) {
+  const lab = await withWeb(t);
+  const gw = new SMTPServer({
+    disabledCommands: ['AUTH', 'STARTTLS'], authOptional: true, logger: false,
+    onData(stream, session, cb) { stream.on('data', () => {}); stream.on('end', () => cb()); },
+  });
+  await new Promise((r) => gw.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise((r) => gw.close(r)));
+  lab.db.setSetting('relay_enabled', '1');
+  lab.db.setSetting('relay_host', '127.0.0.1');
+  lab.db.setSetting('relay_port', String(gw.server.address().port));
+  lab.db.setSetting('relay_local_domains', 'lab.local');
+  const sent = await lab.delivery.deliverComposed({ from: 'alice@lab.local', to: ['carol@partner.test'], subject: 'Out', text: 'x' }, { sourceIp: '::ffff:192.0.2.77' });
+  return { lab, id: sent.id };
+}
+const relayHop = (json) => json.route.find((r) => r.by === 'upstream relay');
+
+test('Route: with no TLS recorded the relay hop is unchanged, in the page and the export', async (t) => {
+  const { lab, id } = await relayedMessage(t);
+  const hop = relayHop(await jsonOf(lab, id));
+  assert.equal(hop.with, '');
+  assert.deepEqual(Object.keys(hop).sort(), ['by', 'delay', 'delaySeconds', 'findings', 'from', 'n', 'source', 'time', 'with']);
+  const body = (await inspectView(lab, id)).body;
+  assert.doesNotMatch(body, /no TLS|over TLS/);
+});
+
+test('Route: the relay hop shows the TLS version and cipher, and the export gains one tls key', async (t) => {
+  const { lab, id } = await relayedMessage(t);
+  lab.db.raw.prepare('UPDATE messages SET relay_tls = ? WHERE id = ?').run('{"tls":true,"protocol":"TLSv1.3","cipher":"TLS_AES_256_GCM_SHA384"}', id);
+  const hop = relayHop(await jsonOf(lab, id));
+  assert.equal(hop.with, 'ESMTP over TLSv1.3 (TLS_AES_256_GCM_SHA384)');
+  assert.deepEqual(hop.tls, { protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384' });
+  assert.deepEqual(Object.keys(hop).sort(), ['by', 'delay', 'delaySeconds', 'findings', 'from', 'n', 'source', 'time', 'tls', 'with']);
+  const body = (await inspectView(lab, id)).body;
+  assert.match(body, /upstream relay \(ESMTP over TLSv1\.3 \(TLS_AES_256_GCM_SHA384\)\)/);
+  assert.doesNotMatch(body, /class="[^"]*(tls|cipher)[^"]*"/i, 'no new styles: the existing mono cell is used');
+});
+
+test('Route: a relayed message sent in the clear says no TLS, with the text escaped', async (t) => {
+  const { lab, id } = await relayedMessage(t);
+  lab.db.raw.prepare('UPDATE messages SET relay_tls = ? WHERE id = ?').run('{"tls":false}', id);
+  const hop = relayHop(await jsonOf(lab, id));
+  assert.equal(hop.with, 'ESMTP, no TLS');
+  assert.equal(hop.tls, false);
+  // Inspections are cached per message, so the odd values go on a message not yet viewed.
+  const other = await lab.delivery.deliverComposed({ from: 'alice@lab.local', to: ['carol@partner.test'], subject: 'Out2', text: 'x' }, { sourceIp: '::ffff:192.0.2.77' });
+  lab.db.raw.prepare('UPDATE messages SET relay_tls = ? WHERE id = ?').run('{"tls":true,"protocol":"<script>x</script>","cipher":"c"}', other.id);
+  const body = (await inspectView(lab, other.id)).body;
+  assert.doesNotMatch(body, /<script>x<\/script>/);
+  assert.match(body, /&lt;script&gt;x&lt;\/script&gt;/);
+});

@@ -1,5 +1,18 @@
 <%- include('../partials/admin-shell-open') %>
 
+<% if (locals.probe) { %>
+  <div class="probe">
+    <% if (probe.offNote) { %><p class="setting-hint"><%= probe.offNote %></p><% } %>
+    <% if (probe.rows.length) { %>
+      <table class="kv">
+        <% probe.rows.forEach(function (row) { %>
+          <tr><th><%= row.label %></th><td<%- row.mono ? ' class="mono"' : '' %>><%= row.value %></td></tr>
+        <% }) %>
+      </table>
+    <% } %>
+  </div>
+<% } %>
+
 <h1>Upstream relay</h1>
 <p class="lede">
   Hand mail crossing into or out of your local domains to an upstream server &mdash; a
@@ -69,6 +82,75 @@
         <input type="number" id="f-<%= key %>" name="<%= key %>" value="<%= values[key] %>"
                min="<%= spec.min %>" max="<%= spec.max %>" required inputmode="numeric">
         <% if (spec.unit) { %><span class="unit"><%= spec.unit %></span><% } %>
+      </div>
+    </div>
+  <% }) %>
+
+  <h2>Encryption</h2>
+
+  <div class="setting">
+    <div>
+      <label class="setting-label" for="f-relay_tls"><%= specs.relay_tls.label %></label>
+      <p class="setting-hint"><%= specs.relay_tls.hint %></p>
+    </div>
+    <div class="setting-control">
+      <select id="f-relay_tls" name="relay_tls">
+        <% specs.relay_tls.choices.forEach(function (c) { %>
+          <option value="<%= c[0] %>" <%= values.relay_tls === c[0] ? 'selected' : '' %>><%= c[1] %></option>
+        <% }) %>
+      </select>
+    </div>
+  </div>
+
+  <% if (authInClear) { %>
+    <p class="warn">The gateway password crosses the network in the clear. Turn on STARTTLS to the gateway.</p>
+  <% } %>
+  <% if (authIfOffered) { %>
+    <p class="warn">With If offered and login on, the password is sent unencrypted when the gateway does not offer STARTTLS. Choose Required to never send in the clear.</p>
+  <% } %>
+
+  <div class="setting<%= values.relay_tls === 'off' ? ' muted' : '' %>">
+    <div>
+      <label class="setting-label" for="f-relay_tls_verify"><%= specs.relay_tls_verify.label %></label>
+      <p class="setting-hint"><%= specs.relay_tls_verify.hint %></p>
+    </div>
+    <div class="setting-control">
+      <select id="f-relay_tls_verify" name="relay_tls_verify">
+        <% specs.relay_tls_verify.choices.forEach(function (c) { %>
+          <option value="<%= c[0] %>" <%= values.relay_tls_verify === c[0] ? 'selected' : '' %>><%= c[1] %></option>
+        <% }) %>
+      </select>
+    </div>
+  </div>
+
+  <div class="setting">
+    <div>
+      <label class="setting-label" for="f-smtp_starttls"><%= specs.smtp_starttls.label %></label>
+      <p class="setting-hint"><%= specs.smtp_starttls.hint %></p>
+      <% if (serverTls && serverTls.subject) { %>
+        <p class="setting-hint">Certificate: <%= serverTls.subject %>, expires <%= serverTls.validTo %></p>
+      <% } else if (serverTls && serverTls.problem) { %>
+        <p class="setting-hint">The saved certificate and key cannot be used now: <%= serverTls.problem %>.</p>
+      <% } %>
+    </div>
+    <div class="setting-control">
+      <select id="f-smtp_starttls" name="smtp_starttls">
+        <option value="1" <%= values.smtp_starttls === '1' ? 'selected' : '' %>>On</option>
+        <option value="0" <%= values.smtp_starttls === '1' ? '' : 'selected' %>>Off</option>
+      </select>
+    </div>
+  </div>
+
+  <% ['smtp_tls_cert', 'smtp_tls_key'].forEach(function (key) {
+       const spec = specs[key]; %>
+    <div class="setting wide<%= values.smtp_starttls === '1' ? '' : ' muted' %>">
+      <div>
+        <label class="setting-label" for="f-<%= key %>"><%= spec.label %></label>
+        <p class="setting-hint"><%= spec.hint %></p>
+      </div>
+      <div class="setting-control">
+        <input type="text" id="f-<%= key %>" name="<%= key %>" spellcheck="false" autocomplete="off"
+               value="<%= values[key] %>" maxlength="<%= spec.maxLength %>" placeholder="<%= spec.example %>">
       </div>
     </div>
   <% }) %>

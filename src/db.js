@@ -25,7 +25,9 @@ CREATE TABLE IF NOT EXISTS messages (
   sender_copy    INTEGER NOT NULL DEFAULT 1,
   -- Upstream relay: NULL when it was never relayed, else relayed, failed or returned.
   relay_status   TEXT,
-  relay_detail   TEXT
+  relay_detail   TEXT,
+  -- TLS facts for the gateway hop, as JSON; NULL when TLS was not in play.
+  relay_tls      TEXT
 );
 
 CREATE TABLE IF NOT EXISTS recipients (
@@ -139,6 +141,7 @@ export class Db {
     }
     if (!messageColumns.includes('relay_status')) this.#db.exec('ALTER TABLE messages ADD COLUMN relay_status TEXT');
     if (!messageColumns.includes('relay_detail')) this.#db.exec('ALTER TABLE messages ADD COLUMN relay_detail TEXT');
+    if (!messageColumns.includes('relay_tls')) this.#db.exec('ALTER TABLE messages ADD COLUMN relay_tls TEXT');
 
     const recipientColumns = this.#db.prepare('PRAGMA table_info(recipients)').all().map((c) => c.name);
     if (!recipientColumns.includes('delivered')) {
@@ -277,8 +280,8 @@ export class Db {
           `INSERT INTO messages
              (message_id, from_addr, from_name, subject, date_utc, received_at, raw_hash,
               body_text, html_hash, in_reply_to, refs, thread_key, size_bytes, has_attachments, origin,
-              sender_copy, relay_status, relay_detail)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+              sender_copy, relay_status, relay_detail, relay_tls)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         )
         .run(
           msg.messageId ?? null,
@@ -299,6 +302,7 @@ export class Db {
           msg.senderCopy === false ? 0 : 1,
           msg.relayStatus ?? null,
           msg.relayDetail ?? null,
+          msg.relayTls ?? null,
         );
       const id = Number(info.lastInsertRowid);
 

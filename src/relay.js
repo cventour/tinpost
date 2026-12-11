@@ -4,6 +4,8 @@ import nodemailer from 'nodemailer';
 import MailComposer from 'nodemailer/lib/mail-composer';
 import { readSetting, splitList } from './settings.js';
 import { domainOf } from './db.js';
+import { readPin } from './tlsinfo.js';
+import { relayMessageTls, testRelayTls } from './relay-tls.js';
 
 /**
  * The upstream relay: hands mail that crosses a local domain's boundary to a smart
@@ -43,6 +45,10 @@ export function relayConfig(db) {
     // With nothing listed, the gateway is assumed to send back from where it listens.
     returnHosts: returnHosts.length ? returnHosts : [host.toLowerCase()],
     name: readSetting(db, 'smtp_name'),
+    // STARTTLS to the gateway. Off is the plain conversation of old; see relay-tls.js.
+    tls: readSetting(db, 'relay_tls'),
+    verify: readSetting(db, 'relay_tls_verify'),
+    pin: readPin(db),
   };
 }
 
@@ -141,11 +147,12 @@ function transportFor(config) {
  * @returns {Promise<{ ok: boolean, accepted: string[], rejected: string[], response?: string, error?: string }>}
  */
 export async function relayMessage(config, { from, to, raw }) {
-  const transport = transportFor(config);
   const stamped = Buffer.concat([
     Buffer.from(`${HOP_HEADER}: ${config.name}; ${new Date().toUTCString()}\r\n`),
     raw,
   ]);
+  if (config.tls && config.tls !== 'off') return relayMessageTls(config, { from, to, raw: stamped }, describeError);
+  const transport = transportFor(config);
   try {
     const info = await transport.sendMail({ envelope: { from, to }, raw: stamped });
     const accepted = (info.accepted ?? []).map(String);
@@ -183,9 +190,11 @@ export function describeError(err) {
  * Prove the gateway answers, and accepts the credentials if there are any. Connects,
  * greets and logs in, and sends no mail.
  */
-export async function testRelay(db) {
-  const config = relayConfig(db);
+export async function testRelay(db, testOverrides = {}) {
+  // `testOverrides` (for example a trusted `ca`) is for tests only; the app never passes it.
+  const config = { ...relayConfig(db), ...testOverrides };
   const where = relayAddress(config);
+  if (config.tls && config.tls !== 'off') return testRelayTls(db, config, describeError);
   const transport = transportFor(config);
   try {
     await transport.verify();

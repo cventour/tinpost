@@ -63,6 +63,32 @@ test('inspect.js stays offline: no network modules, and it says so', () => {
   assert.doesNotMatch(src, /\bimport\s*\(/);
 });
 
+/** Every module specifier a source file loads: static, multi-line, side-effect, re-export and dynamic. */
+function importSpecs(src) {
+  const re = /^\s*(?:import|export)\b[^'";]*?\bfrom\s*['"]([^'"]+)['"]|^\s*import\s*['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/gm;
+  return [...src.matchAll(re)].map((m) => m[1] ?? m[2] ?? m[3]);
+}
+
+test('the import scan sees multi-line, side-effect and dynamic imports', () => {
+  const src = "import {\n  a,\n  b,\n} from 'x1';\nimport 'x2';\nconst m = await import('x3');\nexport * from 'x4';\nimport z from \"x5\";";
+  assert.deepEqual(importSpecs(src), ['x1', 'x2', 'x3', 'x4', 'x5']);
+});
+
+test('inspect.js imports no node modules through its own relative imports', () => {
+  const seen = new Set();
+  const walk = (url) => {
+    if (seen.has(url.href)) return;
+    seen.add(url.href);
+    const src = readFileSync(url, 'utf8');
+    for (const spec of importSpecs(src)) {
+      if (spec.startsWith('.')) walk(new URL(spec, url));
+      else if (spec !== 'node:url') assert.fail(`${url.pathname.split('/').pop()} imports ${spec}`);
+    }
+  };
+  walk(new URL('../src/inspect.js', import.meta.url));
+  assert.ok([...seen].some((h) => h.endsWith('/tlsrecord.js')));
+});
+
 // ------------------------------------------------------------------------ sender
 
 test('a domain with a digit for a letter is flagged as a lookalike', () => {
@@ -584,4 +610,68 @@ test('MZ followed by UTF-8 text is text, not an executable', () => {
   assert.equal(r.summary.high, 0);
   assert.equal(detectType(Buffer.from('MZ\x90\x00\x03\x00', 'latin1')).cat, 'pe');
   assert.equal(detectType(Buffer.from('MZ\x01')).cat, 'pe');
+});
+
+// ------------------------------------------------------- TLS facts on relay hops
+
+const TLS13 = '{"tls":true,"protocol":"TLSv1.3","cipher":"TLS_AES_256_GCM_SHA384"}';
+const PLAIN_TLS = '{"tls":false}';
+const routeCases = (relay_tls) => {
+  const base = { origin: 'webmail', received_at: '2026-11-26T10:00:00Z', ...(relay_tls === undefined ? {} : { relay_tls }) };
+  return {
+    relayedEv: run({ message: { ...base, relay_status: 'relayed' }, events: [{ via: 'webmail', at: '2026-11-26T10:00:00Z', relay: 'upstream', response: '250 ok' }] }).route,
+    relayedFallback: run({ message: { ...base, relay_status: 'relayed' }, events: [] }).route,
+    failed: run({ message: { ...base, relay_status: 'failed', relay_detail: 'boom' }, events: [] }).route,
+    returned: run({
+      message: { origin: 'smtp', received_at: '2026-11-26T10:00:00Z', relay_status: 'returned', ...(relay_tls === undefined ? {} : { relay_tls }) },
+      events: [{ via: 'gateway', at: '2026-11-26T10:00:00Z', source_ip: '192.0.2.9', relay: 'returned' }],
+    }).route,
+  };
+};
+
+test('a null relay_tls leaves the route exactly as it was before TLS was recorded', () => {
+  const before = JSON.parse(readFileSync(new URL('./fixtures/route-before-relay-tls.json', import.meta.url), 'utf8'));
+  assert.deepEqual(JSON.parse(JSON.stringify(routeCases(null))), before);
+  assert.deepEqual(JSON.parse(JSON.stringify(routeCases(undefined))), before);
+  for (const r of Object.values(routeCases(null)).flat()) assert.ok(!('tls' in r));
+});
+
+test('a relayed message shows its outbound TLS on the hop to the relay', () => {
+  const c = routeCases(TLS13);
+  assert.equal(c.relayedEv[1].with, 'ESMTP over TLSv1.3 (TLS_AES_256_GCM_SHA384)');
+  assert.deepEqual(c.relayedEv[1].tls, { protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384' });
+  assert.equal(c.relayedFallback[1].with, 'ESMTP over TLSv1.3 (TLS_AES_256_GCM_SHA384)');
+  assert.ok(!('tls' in c.relayedEv[0]), 'the webmail hop is untouched');
+});
+
+test('a relayed message sent in the clear says so', () => {
+  const c = routeCases(PLAIN_TLS);
+  assert.equal(c.relayedEv[1].with, 'ESMTP, no TLS');
+  assert.equal(c.relayedEv[1].tls, false);
+  assert.equal(c.failed[1].with, 'ESMTP, no TLS');
+});
+
+test('a returned message shows the inbound TLS on the gateway hop only', () => {
+  const c = routeCases(TLS13);
+  assert.equal(c.returned[0].with, 'ESMTP over TLSv1.3 (TLS_AES_256_GCM_SHA384)');
+  assert.deepEqual(c.returned[0].tls, { protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384' });
+  assert.equal(c.returned.length, 1);
+  assert.equal(routeCases(PLAIN_TLS).returned[0].with, 'ESMTP, no TLS');
+});
+
+test('TLS facts are plain data: odd characters are made visible, junk is ignored', () => {
+  const evil = JSON.stringify({ tls: true, protocol: 'TLS‮v1', cipher: '<b>x</b>\u0000' });
+  const r = routeCases(evil).relayedEv[1];
+  assert.ok(!/[‮\u0000]/.test(r.with));
+  assert.match(r.with, /\[U\+202E\]/);
+  assert.ok(!('tls' in routeCases('not json').relayedEv[1]));
+  assert.equal(routeCases('not json').relayedEv[1].with, '');
+});
+
+test('a failed message that also has a relay event shows the TLS on one hop only', () => {
+  const r = run({
+    message: { origin: 'webmail', received_at: '2026-11-26T10:00:00Z', relay_status: 'failed', relay_detail: 'boom', relay_tls: TLS13 },
+    events: [{ via: 'webmail', at: '2026-11-26T10:00:00Z', relay: 'upstream' }],
+  }).route;
+  assert.equal(r.filter((h) => h.tls).length, 1);
 });
